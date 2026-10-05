@@ -13,3 +13,17 @@ The current code verifies protocol consistency only. It does not claim that the 
 Run: `python -m unittest discover -s tests -v`
 
 The next integration step is a real HTTP service, followed by a version-pinned zkVM verifier.
+## Phase 1 HTTP Concepts
+
+- HTTP request: the client asks the service to perform an operation.
+- HTTP response: the service returns a body plus metadata headers.
+- Attestation bundle: a structured record that links the response session, audit summary, and proof identifier.
+- Fail closed: if required evidence is missing or inconsistent, the proxy rejects the response instead of guessing that it is safe.
+
+Run the service with:
+
+```text
+uvicorn inference_service.app:app --host 127.0.0.1 --port 8000
+```
+
+The current proof system is `poc-mock`; it checks consistency but is not a cryptographic zkVM proof.
