@@ -73,7 +73,7 @@ PoC 采用双平面设计：
 - **数据面（Data Plane）**：负责生成 Token，优先保证低延迟。
 - **可信面（Trust Plane）**：负责生成模型摘要、运行时摘要、审计摘要和证明包。
 
-PoC 强安全模式要求在交付敏感响应前完成证明验证；证明生成可以异步，但只能用于事后审计，不能把 pending 当作已验证放行。
+PoC 强安全模式要求在交付敏感响应前完成证明验证。当前 POC 使用同步 Rust SP1 CLI；不把 pending 当作已验证放行。
 
 ---
 
@@ -290,188 +290,93 @@ PoC 阶段采用如下信任假设：
 
 # 4. PoC 总体架构
 
-## 4.1 逻辑架构
+## 4.1 已确定的逻辑架构
+
+本项目固定使用 Succinct SP1 `6.8.1`，并采用 Python 数据面（Data Plane，处理请求与响应）与 Rust/SP1 可信面（Trust Plane，生成和验证密码学证明）分离的进程边界。
 
 ```text
-[ Coding Agent / curl / Test Client ]
-                 │
-                 ▼
-        [ zro-proxy PoC ]
-                 │
-                 ▼
-        [ Zro Inference Service PoC ]
-                 │
-                 ├── Model Manifest Service
-                 ├── Runtime Manifest Service
-                 ├── Audit Collector
-                 └── zkVM Proof Service
++----------------------+      +-------------------------+
+| Python Client/Proxy  | ---> | Python Inference App    |
+|                      |      |                         |
+| 请求绑定             |      | Mock 或真实推理         |
+| 本地信任清单         |      | 会话生命周期            |
+| 真实 proof verifier  |      | 响应生成                |
++----------+-----------+      +------------+------------+
+           |                               |
+           | response + bundle             | AuditInput
+           v                               v
++-------------------------------------------------------+
+| Independent Audit Harness                             |
+| 外部审计采集器：文件系统、网络、日志和容器证据       |
++---------------------------+---------------------------+
+                            |
+                            v
++-------------------------------------------------------+
+| Rust SP1 Proof CLI                                      |
+| stdin JSON -> execute -> prove -> verify -> stdout JSON|
++---------------------------+---------------------------+
+                            |
+                            v
++-------------------------------------------------------+
+| Versioned Attestation Bundle                          |
+| proof bytes / public values / program ID / bindings    |
++-------------------------------------------------------+
 ```
 
----
+强安全模式的关键顺序是：
+
+```text
+收到响应
+    |
+    v
+读取 Attestation Bundle
+    |
+    v
+Rust verifier 验证 proof 和 guest program identity
+    |
+    v
+校验 nonce / request commitment / digest / policy / expiry
+    |
+    +--> 全部成功：释放响应
+    |
+    +--> 任意失败：阻断响应
+```
+
+证明生成默认使用 Rust CLI 进程边界，而不是 Python FFI（Foreign Function Interface，跨语言内存调用）。这样可以隔离 SP1 的 Linux 运行时依赖，并降低 Python 进程被 prover 崩溃拖垮的风险。PoC 阶段允许每次请求启动一个 CLI；后续性能优化再升级为长期运行的 sidecar（伴随进程）。
 
 ## 4.2 PoC 组件职责
 
-### 4.2.1 Coding Agent / Test Client
+### 4.2.1 Python Client / zro-proxy
 
-用于模拟真实用户请求。
-PoC 阶段可以直接使用 `curl`、Python 脚本或 IDE Agent。
+负责转发请求、保存请求绑定上下文、拉取 bundle，并调用本地 Rust verifier adapter。`ready` 不是服务端自报状态，而是 verifier 实际验证成功后的结果。
 
-请求示例：
+### 4.2.2 Python Inference Service
 
-```http
-POST /v1/chat/completions
-Content-Type: application/json
+负责请求校验、模型响应和会话元数据。当前先使用 mock response 验证协议；真实模型引擎属于后续阶段。该服务不能被视为独立审计器，也不能单独决定 `ready`。
 
-{
-  "model": "qwen2.5-coder-poc",
-  "messages": [
-    {"role": "user", "content": "print hello zro"}
-  ]
-}
-```
+### 4.2.3 Model Manifest Service
 
----
+负责模型文件清单、SHA-256 摘要、Merkle Root（默克尔根，多个文件摘要组成的整体指纹）和模型版本信息。
 
-### 4.2.2 zro-proxy PoC
+### 4.2.4 Runtime Manifest Service
 
-本地轻量代理，负责：
+负责容器镜像摘要、启动命令、文件系统模式、tmpfs 挂载、引擎版本和策略版本。
 
-- 转发请求到推理服务；
-- 校验响应头；
-- 拉取证明包（Attestation Bundle）；
-- 校验模型摘要；
-- 校验证明；
-- 若不匹配则阻断连接；
-- 输出可读审计结果。
+### 4.2.5 Independent Audit Harness
 
-PoC 推荐使用 Python 或 Go。
-为了单人快速完成，推荐 Python + FastAPI + httpx。
+PoC 阶段的独立证据来源。它与 inference service 分开运行，负责记录文件系统、网络、容器日志和可写挂载测试结果。环境变量异常注入只用于演示 guest 的负向路径，不能冒充生产级独立采集。
 
----
+### 4.2.6 Rust SP1 Proof CLI
 
-### 4.2.3 Inference Service PoC
+固定使用 SP1 `6.8.1`。CLI 接收版本化 JSON `AuditInput`，执行 guest policy assertions（策略断言），生成 proof，使用固定 guest program identity 做本地 verifier 检查，并输出版本化 Attestation Bundle。
 
-推理服务有两种实现路径：
+### 4.2.7 Verifier Adapter
 
-#### 路径 A：Mock Inference Service
+Verifier adapter（验证适配器）是 Python proxy 与 Rust SP1 verifier 之间的窄接口。它只接受 bundle 和期望绑定字段，输出明确的 `verified` 或 `rejected`，不接受服务端单独传入的 `ready` 作为信任依据。
 
-适合单人快速验证架构闭环。
+### 4.2.8 不在当前 POC 内的内容
 
-特点：
-
-- 不依赖 GPU；
-- 返回固定或简单生成的 Token；
-- 重点验证 Header、Proof、Proxy 逻辑；
-- 1～2 周可完成。
-
-推荐作为第一阶段。
-
----
-
-#### 路径 B：真实小模型推理服务
-
-适合更接近真实业务。
-
-可选：
-
-- SGLang；
-- vLLM；
-- llama.cpp；
-- transformers；
-- Ollama。
-
-PoC 建议：
-
-- 模型不要过大；
-- 优先使用 0.5B～1.5B 级别模型；
-- 若无 GPU，使用 llama.cpp 或 CPU 模式；
-- 若目标是证明工程链路，不必追求真实高并发。
-
----
-
-### 4.2.4 Model Manifest Service
-
-负责生成和提供模型清单：
-
-- 模型文件列表；
-- 每个文件 SHA-256；
-- 默克尔根（Merkle Root）；
-- 模型来源；
-- 模型版本；
-- 构建时间；
-- 清单签名（可选）。
-
----
-
-### 4.2.5 Runtime Manifest Service
-
-负责生成运行时清单：
-
-- 容器镜像摘要；
-- 启动命令；
-- 环境变量摘要；
-- 文件系统模式；
-- tmpfs 挂载点；
-- 推理引擎版本；
-- 模型清单摘要；
-- 会话策略。
-
----
-
-### 4.2.6 Audit Collector
-
-PoC 阶段负责采集会话审计摘要。
-
-可采集内容：
-
-- 会话 ID；
-- 请求开始时间；
-- 请求结束时间；
-- 持久化磁盘写入次数；
-- tmpfs 写入次数；
-- 出站连接数；
-- 非法出站连接数；
-- 模型摘要；
-- 运行时摘要；
-- 响应 Token 数；
-- 错误码。
-
-PoC 阶段不要求完整 eBPF。
-可以先用：
-
-- 文件系统监控；
-- 容器只读策略；
-- 简单审计日志；
-- 模拟审计日志；
-- 后续可选接入 eBPF/bpftrace。
-
----
-
-### 4.2.7 zkVM Proof Service
-
-负责把审计摘要输入到零知识虚拟机（zkVM）中，生成证明。
-
-PoC 可选：
-
-- RISC Zero；
-- Succinct SP1。
-
-推荐策略：
-
-```text
-+-----------+----------------------------------------------------+
-| 选择      | 适合情况                                           |
-+-----------+----------------------------------------------------+
-| RISC Zero | 希望工具链成熟、示例多、Rust 友好                  |
-+-----------+----------------------------------------------------+
-| SP1       | 希望与 RISC 程序证明生态结合、未来接入云端证明服务 |
-+-----------+----------------------------------------------------+
-```
-
-PoC 阶段二选一即可，不要同时做两个。
-
----
-
+真实 eBPF、TEE、远程证明、多节点审计、高并发证明服务和生产级密钥管理不属于当前 POC 完成条件，但必须在信任边界中明确记录。
 # 5. PoC 核心验证场景
 
 PoC 必须围绕以下五个场景设计。
@@ -611,7 +516,7 @@ assert!(audit.persistent_disk_writes == 0);
 +--------------+---------------------------+-----------------------+
 | 审计采集     | JSON Audit Collector      | PoC 足够              |
 +--------------+---------------------------+-----------------------+
-| zkVM         | RISC Zero 或 SP1          | 可证明轻量状态断言    |
+| zkVM         | Succinct SP1 6.8.1       | 可证明轻量状态断言    |
 +--------------+---------------------------+-----------------------+
 | 客户端代理   | Python FastAPI            | 开发快                |
 +--------------+---------------------------+-----------------------+
@@ -651,7 +556,7 @@ assert!(audit.persistent_disk_writes == 0);
 
 ## 7.1 HTTP 响应头设计
 
-推理服务在响应头中返回以下字段：
+推理服务返回响应时携带请求绑定和 bundle 定位信息：
 
 ```http
 X-Zro-Session-Id: 01J9EXAMPLESESSIONID
@@ -660,793 +565,129 @@ X-Zro-Runtime-Manifest-Digest: sha256:123456...
 X-Zro-Audit-Digest: sha256:987654...
 X-Zro-Proof-Id: proof-01J9EXAMPLE
 X-Zro-Proof-Uri: /zro/attestation/proof-01J9EXAMPLE
-X-Zro-Proof-System: risc0-vX.Y.Z
-X-Zro-Proof-Status: ready | pending | failed
-
-强安全模式要求 `ready`；`pending` 只能表示事后审计，不能表示请求已获得发送前保证。
+X-Zro-Proof-System: sp1
+X-Zro-Proof-Status: ready | failed
+X-Zro-Nonce: 00...
+X-Zro-Request-Commitment: sha256:...
+X-Zro-Policy-Version: 0.3.0
 ```
 
-如果证明异步生成，允许先返回：
+`ready` 只能由客户端 verifier 在 proof 实际验证成功后得出。服务端返回的字符串不能单独授权放行。`pending` 在强安全同步路径中不作为成功状态：响应不得交付给调用方；如果未来加入异步证明，只能作为事后审计状态。
+
+证明包查询接口：
 
 ```http
-X-Zro-Proof-Status: pending
+GET /zro/attestation/{proof_id}
 ```
-
-客户端可稍后请求：
-
-```http
-GET /zro/attestation/proof-01J9EXAMPLE
-```
-
----
 
 ## 7.2 模型清单 Model Manifest
 
-文件示例：
-
-```json
-{
-  "manifest_version": "0.1.0",
-  "model_id": "qwen2.5-coder-poc",
-  "model_source": "local://models/qwen2.5-coder-poc",
-  "created_at": "2026-06-22T00:00:00Z",
-  "hash_algorithm": "sha256",
-  "merkle_root": "sha256:aaaaaaaaaaaaaaaa",
-  "files": [
-    {
-      "path": "model-00001-of-00002.safetensors",
-      "size_bytes": 4986802944,
-      "sha256": "bbbbbbbbbbbbbbbb"
-    },
-    {
-      "path": "model-00002-of-00002.safetensors",
-      "size_bytes": 3123456789,
-      "sha256": "cccccccccccccccc"
-    },
-    {
-      "path": "config.json",
-      "size_bytes": 1024,
-      "sha256": "dddddddddddddddd"
-    }
-  ]
-}
-```
-
----
+保留现有模型清单格式。模型 digest 与 artifact root 必须分开：前者绑定清单内容，后者绑定实际模型文件集合。
 
 ## 7.3 运行时清单 Runtime Manifest
 
-文件示例：
+保留现有运行时清单格式，并要求记录：
 
-```json
-{
-  "manifest_version": "0.1.0",
-  "runtime_id": "zro-poc-runtime",
-  "container_image_digest": "sha256:eeeeeeeeeeee",
-  "engine": "mock-inference-v0.1.0",
-  "rootfs_mode": "read-only",
-  "tmpfs_mounts": [
-    "/tmp"
-  ],
-  "swap_disabled": true,
-  "log_request_body": false,
-  "log_response_body": false,
-  "model_manifest_digest": "sha256:aaaaaaaaaaaaaaaa",
-  "policy": {
-    "allow_persistent_disk_write": false,
-    "allow_unknown_network_egress": false,
-    "allow_request_body_logging": false,
-    "allow_response_body_logging": false
-  }
-}
-```
-
----
+- `container_image_digest`；
+- `rootfs_mode`；
+- `tmpfs_mounts`；
+- `swap_disabled` 的测试结果；
+- 请求和响应日志策略；
+- `model_manifest_digest`；
+- `policy_version`。
 
 ## 7.4 审计摘要 Audit Summary
 
-PoC 中 zkVM 实际证明的对象不是原始日志，而是审计摘要。
+审计摘要是 guest 的输入，不是原始系统事实本身。摘要必须带有 `session_id`、
+once`、`request_commitment`、模型和运行时 digest、磁盘写入、网络计数、敏感日志字段以及时间窗口。
+
+必须明确：SP1 证明“输入摘要满足策略”，不自动证明采集器诚实。独立审计 harness 的观察结果和宿主机/内核信任假设必须在验收报告中分开记录。
+
+## 7.5 版本化 Attestation Bundle
+
+推荐的 `bundle_version` 为 `0.3.0`：
 
 ```json
 {
-  "session_id": "01J9EXAMPLESESSIONID",
-  "model_manifest_digest": "sha256:aaaaaaaaaaaaaaaa",
-  "runtime_manifest_digest": "sha256:eeeeeeeeeeee",
-  "started_at": "2026-06-22T00:00:00Z",
-  "ended_at": "2026-06-22T00:00:02Z",
-  "persistent_disk_writes": 0,
-  "tmpfs_writes": 2,
-  "network_egress_total": 1,
-  "network_egress_allowed": 1,
-  "network_egress_violations": 0,
-  "request_body_logged": false,
-  "response_body_logged": false,
-  "status": "success"
-}
-```
-
----
-
-## 7.5 证明包 Attestation Bundle
-
-```json
-{
-  "bundle_version": "0.1.0",
+  "bundle_version": "0.3.0",
   "proof_id": "proof-01J9EXAMPLE",
-  "proof_system": "risc0",
+  "proof_system": "sp1",
+  "proof_system_version": "6.8.1",
+  "proof_status": "ready",
   "proof_encoding": "base64",
   "proof_bytes": "BASE64_PROOF",
-  "audit_summary": {
-    "session_id": "01J9EXAMPLESESSIONID",
-    "model_manifest_digest": "sha256:aaaaaaaaaaaaaaaa",
-    "model_artifact_root": "sha256:bbbbbbbbbbbbbbbb",
-    "runtime_manifest_digest": "sha256:eeeeeeeeeeee",
-    "persistent_disk_writes": 0,
-    "tmpfs_writes": 2,
-    "network_egress_violations": 0,
-    "request_body_logged": false,
-    "response_body_logged": false
-  },
-  "verifier_commitment": "sha256:ffffffffffffffff",
-  "created_at": "2026-06-22T00:00:03Z"
+  "public_values": "BASE64_PUBLIC_VALUES",
+  "guest_program_id": "sha256:GUEST_PROGRAM_ID",
+  "audit_digest": "sha256:AUDIT_DIGEST",
+  "session_id": "01J9EXAMPLESESSIONID",
+  "nonce": "00...",
+  "request_commitment": "sha256:REQUEST_COMMITMENT",
+  "policy_version": "0.3.0",
+  "model_manifest_digest": "sha256:MODEL_DIGEST",
+  "runtime_manifest_digest": "sha256:RUNTIME_DIGEST",
+  "issued_at": 1791158400,
+  "expires_at": 1791158460
 }
 ```
 
----
-
+`proof_bytes` 和 `public_values` 通过 JSON 传输时使用 base64。Rust verifier 必须检查 `guest_program_id`、SP1 版本兼容性和公开承诺字段；Python proxy 再检查请求上下文和本地信任清单。
 # 8. PoC 实施步骤
 
-下面按单人开发顺序展开。
+以下顺序优先保证信任链闭环，再接入真实推理引擎。
 
----
+## Step 0：冻结版本和项目边界
 
-## Step 0：准备 PoC 仓库结构
+固定 SP1 `6.8.1`、guest program identity、Python bundle version `0.3.0` 和 WSL2 运行环境。完成标准：任何 contributor 都能按 README 重现 `cargo +succinct check`。
 
-建议目录：
+## Step 1：定义跨语言输入协议
 
-```text
-zro-attest-poc/
-├── README.md
-├── docs/
-│   ├── poc-spec.md
-│   ├── trust-model.md
-│   └── demo-script.md
-├── manifests/
-│   ├── model_manifest.json
-│   └── runtime_manifest.json
-├── scripts/
-│   ├── gen_model_manifest.py
-│   ├── gen_runtime_manifest.py
-│   ├── verify_manifest.py
-│   └── run_demo.sh
-├── inference_service/
-│   ├── app.py
-│   ├── audit.py
-│   └── requirements.txt
-├── proof_service/
-│   ├── Cargo.toml
-│   ├── host/
-│   │   └── main.rs
-│   └── guest/
-│       └── main.rs
-├── proxy/
-│   ├── app.py
-│   ├── verifier.py
-│   └── requirements.txt
-└── tests/
-    ├── test_model_manifest.py
-    ├── test_proxy_block.py
-    └── test_zero_retention.py
-```
+Python 生成版本化 JSON `AuditInput`，Rust CLI 从 stdin 读取，避免临时文件落盘。字段必须覆盖 session、nonce、request commitment、model/runtime digest、policy version、audit counters 和 logging flags。
 
----
+完成标准：同一份 JSON 在 Python schema validation 和 Rust deserialization 中都通过；缺字段、未知版本和类型错误都拒绝。
 
-## Step 1：生成模型清单
+## Step 2：实现 Rust SP1 prover CLI
 
-### 目标
-
-为模型目录生成模型清单（Model Manifest）。
-
-### 推荐脚本
-
-`scripts/gen_model_manifest.py`
-
-核心逻辑：
-
-```python
-import hashlib
-import json
-from pathlib import Path
-
-CHUNK_SIZE = 4 * 1024 * 1024
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        while chunk := f.read(CHUNK_SIZE):
-            h.update(chunk)
-    return h.hexdigest()
-
-def build_merkle_root(hashes: list[str]) -> str:
-    if not hashes:
-        return hashlib.sha256(b"empty").hexdigest()
-
-    level = [bytes.fromhex(h) for h in hashes]
-
-    while len(level) > 1:
-        next_level = []
-        for i in range(0, len(level), 2):
-            left = level[i]
-            right = level[i + 1] if i + 1 < len(level) else left
-            next_level.append(hashlib.sha256(left + right).digest())
-        level = next_level
-
-    return level[0].hex()
-
-def main():
-    model_dir = Path("models/qwen2.5-coder-poc")
-    files = []
-
-    for path in sorted(model_dir.rglob("*")):
-        if path.is_file():
-            digest = sha256_file(path)
-            files.append({
-                "path": str(path.relative_to(model_dir)),
-                "size_bytes": path.stat().st_size,
-                "sha256": digest,
-            })
-
-    hashes = [f["sha256"] for f in files]
-    merkle_root = build_merkle_root(hashes)
-
-    manifest = {
-        "manifest_version": "0.1.0",
-        "model_id": "qwen2.5-coder-poc",
-        "model_source": f"local://{model_dir}",
-        "hash_algorithm": "sha256",
-        "merkle_root": f"sha256:{merkle_root}",
-        "files": files,
-    }
-
-    out = Path("manifests/model_manifest.json")
-    out.write_text(json.dumps(manifest, indent=2))
-    print(f"Model manifest written to {out}")
-
-if __name__ == "__main__":
-    main()
-```
-
-运行：
-
-```bash
-python scripts/gen_model_manifest.py
-```
-
-输出：
+CLI 执行：
 
 ```text
-manifests/model_manifest.json
+JSON stdin -> AuditInput -> SP1 guest execute -> prove -> local verify -> JSON stdout
 ```
 
----
+只有 guest `exit_code == 0` 才能继续。CLI 输出 proof bytes、public values、guest program identity 和绑定字段。完成标准：正常输入生成 bundle，四类违规输入均被拒绝。
 
-## Step 2：生成运行时清单
+## Step 3：实现 Rust verifier adapter
 
-### 目标
+Verifier adapter 只做 proof verification 和公开承诺校验，不负责猜测业务语义。它必须拒绝篡改 proof、篡改 public values、错误 program ID 和不匹配的 binding。
 
-记录 PoC 运行时策略。
+完成标准：Python 可以通过 subprocess 调用 verifier，并得到稳定的 `verified` / `rejected` 结果。
 
-简化实现：
+## Step 4：接入 Python HTTP 链路
 
-```python
-import json
-from pathlib import Path
+请求进入 Python service 后，服务生成 response metadata 和 AuditInput；proof CLI 生成真实 bundle；bundle 通过内存存储按 proof ID 提供查询；proxy 在释放响应前调用 verifier adapter。
 
-runtime_manifest = {
-    "manifest_version": "0.1.0",
-    "runtime_id": "zro-poc-runtime",
-    "engine": "mock-inference-v0.1.0",
-    "rootfs_mode": "read-only",
-    "tmpfs_mounts": ["/tmp"],
-    "swap_disabled": True,
-    "log_request_body": False,
-    "log_response_body": False,
-    "policy": {
-        "allow_persistent_disk_write": False,
-        "allow_unknown_network_egress": False,
-        "allow_request_body_logging": False,
-        "allow_response_body_logging": False,
-    },
-}
+完成标准：真实请求不再使用 `poc-mock` 作为 ready proof；验证失败时响应不交付。
 
-out = Path("manifests/runtime_manifest.json")
-out.write_text(json.dumps(runtime_manifest, indent=2))
-print(f"Runtime manifest written to {out}")
-```
+## Step 5：加入独立审计 harness
 
-运行：
+用外部进程或容器侧测试程序观察文件系统、网络、日志和挂载行为。环境变量注入只保留为 guest 负向测试，不把它描述为独立证据。
 
-```bash
-python scripts/gen_runtime_manifest.py
-```
+完成标准：验收报告能区分外部观察事实、SP1 对摘要的证明和仍然存在的宿主机信任假设。
 
----
+## Step 6：完成 Docker runtime evidence
 
-## Step 3：构建只读容器
+实际运行 read-only rootfs、`/tmp` tmpfs、非 root 用户和容器日志配置，验证根目录写入失败、tmpfs 写入成功、容器结束后 tmpfs 数据消失，并记录 swap、崩溃转储和日志限制。
 
-### Dockerfile 示例
+完成标准：Docker 验收表中 R1-R6 有可复现命令和结果。
 
-```dockerfile
-FROM python:3.12-slim
+## Step 7：生成一键验收报告
 
-WORKDIR /app
+验收脚本执行正常、模型篡改、磁盘写入、网络外发、敏感日志、proof 篡改、nonce 重放、request substitution（请求替换）和过期 bundle 场景。
 
-COPY inference_service /app/inference_service
-COPY manifests /app/manifests
-COPY scripts /app/scripts
+完成标准：输出一份区分事实与假设的报告，并能作为最终 Demo 的证据材料。
 
-RUN pip install --no-cache-dir fastapi uvicorn httpx
+## Step 8：可选接入真实推理引擎
 
-EXPOSE 8000
-
-CMD ["uvicorn", "inference_service.app:app", "--host", "0.0.0.0", "--port", "8000"]
-```
-
-构建：
-
-```bash
-docker build -t zro-attest-poc:latest .
-```
-
-只读运行：
-
-```bash
-docker run --rm \
-  --name zro-attest-poc \
-  --read-only \
-  --tmpfs /tmp:rw,noexec,nosuid,size=256m \
-  -p 8000:8000 \
-  zro-attest-poc:latest
-```
-
-验证只读：
-
-```bash
-docker exec -it zro-attest-poc /bin/sh -c "touch /should_fail.txt"
-```
-
-预期：
-
-```text
-Read-only file system
-```
-
-验证临时目录可写但非持久：
-
-```bash
-docker exec -it zro-attest-poc /bin/sh -c "echo hello > /tmp/poc.txt && cat /tmp/poc.txt"
-```
-
-容器停止后：
-
-```bash
-docker stop zro-attest-poc
-```
-
-重新启动后，`/tmp/poc.txt` 不应存在。
-
----
-
-## Step 4：实现 Mock 推理服务
-
-### `inference_service/app.py`
-
-```python
-import hashlib
-import json
-import time
-import uuid
-from pathlib import Path
-
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse
-
-app = FastAPI()
-
-MODEL_MANIFEST_PATH = Path("manifests/model_manifest.json")
-RUNTIME_MANIFEST_PATH = Path("manifests/runtime_manifest.json")
-
-def digest_file(path: Path) -> str:
-    return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
-
-def load_json(path: Path):
-    return json.loads(path.read_text())
-
-@app.post("/v1/chat/completions")
-async def chat_completions(payload: dict):
-    session_id = str(uuid.uuid4())
-
-    model_manifest = load_json(MODEL_MANIFEST_PATH)
-    runtime_manifest = load_json(RUNTIME_MANIFEST_PATH)
-
-    model_manifest_digest = digest_file(MODEL_MANIFEST_PATH)
-    model_artifact_root = model_manifest["merkle_root"]
-    runtime_manifest_digest = digest_file(RUNTIME_MANIFEST_PATH)
-
-    audit_summary = {
-        "session_id": session_id,
-        "model_manifest_digest": model_manifest_digest,
-        "model_artifact_root": model_artifact_root,
-        "runtime_manifest_digest": runtime_manifest_digest,
-        "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "ended_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "persistent_disk_writes": 0,
-        "tmpfs_writes": 0,
-        "network_egress_total": 0,
-        "network_egress_allowed": 0,
-        "network_egress_violations": 0,
-        "request_body_logged": False,
-        "response_body_logged": False,
-        "status": "success",
-    }
-
-    audit_digest = "sha256:" + hashlib.sha256(
-        json.dumps(audit_summary, sort_keys=True).encode()
-    ).hexdigest()
-
-    proof_id = f"proof-{session_id}"
-
-    headers = {
-        "X-Zro-Session-Id": session_id,
-        "X-Zro-Model-Manifest-Digest": model_manifest_digest,
-        "X-Zro-Runtime-Manifest-Digest": runtime_manifest_digest,
-        "X-Zro-Audit-Digest": audit_digest,
-        "X-Zro-Proof-Id": proof_id,
-        "X-Zro-Proof-Uri": f"/zro/attestation/{proof_id}",
-        "X-Zro-Proof-System": "poc-mock-or-risc0",
-        "X-Zro-Proof-Status": "pending",
-    }
-
-    body = {
-        "id": session_id,
-        "object": "chat.completion",
-        "created": int(time.time()),
-        "model": payload.get("model", "zro-poc"),
-        "choices": [
-            {
-                "index": 0,
-                "message": {
-                    "role": "assistant",
-                    "content": "Hello from Zro PoC. This is a mock response.",
-                },
-                "finish_reason": "stop",
-            }
-        ],
-        "usage": {
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "total_tokens": 0,
-        },
-    }
-
-    return JSONResponse(content=body, headers=headers)
-```
-
-启动：
-
-```bash
-uvicorn inference_service.app:app --host 127.0.0.1 --port 8000
-```
-
-测试：
-
-```bash
-curl -s -i http://127.0.0.1:8000/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "qwen2.5-coder-poc",
-    "messages": [{"role": "user", "content": "hello"}]
-  }'
-```
-
----
-
-## Step 5：实现审计采集器
-
-PoC 阶段可以先用“策略审计器（Policy Audit Collector）”。
-
-### 最小逻辑
-
-```python
-def create_audit_summary(session_id: str) -> dict:
-    return {
-        "session_id": session_id,
-        "persistent_disk_writes": 0,
-        "tmpfs_writes": 0,
-        "network_egress_violations": 0,
-        "request_body_logged": False,
-        "response_body_logged": False,
-    }
-```
-
-但为了演示异常，需要允许注入异常：
-
-```python
-import os
-
-def create_audit_summary(session_id: str, force_disk_write: bool = False):
-    persistent_disk_writes = 0
-
-    if os.getenv("ZRO_POC_FORCE_DISK_WRITE") == "1" or force_disk_write:
-        persistent_disk_writes = 1
-
-    return {
-        "session_id": session_id,
-        "persistent_disk_writes": persistent_disk_writes,
-        "tmpfs_writes": 0,
-        "network_egress_violations": 0,
-        "request_body_logged": False,
-        "response_body_logged": False,
-    }
-```
-
-这样可以在演示时通过环境变量模拟违规。
-
----
-
-## Step 6：实现 zkVM 证明程序
-
-PoC 阶段推荐使用 RISC Zero 或 SP1。
-下面给出逻辑，不绑定具体版本。
-
----
-
-### 6.1 zkVM Guest 程序逻辑
-
-zkVM Guest 是被证明执行正确性的程序。
-
-核心逻辑：
-
-```rust
-#![no_main]
-
-use serde::{Deserialize, Serialize};
-
-#[derive(Serialize, Deserialize, Clone)]
-struct AuditSummary {
-    session_id: String,
-    model_manifest_digest: String,
-    runtime_manifest_digest: String,
-    persistent_disk_writes: u64,
-    tmpfs_writes: u64,
-    network_egress_violations: u64,
-    request_body_logged: bool,
-    response_body_logged: bool,
-}
-
-#[derive(Serialize, Deserialize, Clone)]
-struct PublicCommitment {
-    session_id: String,
-    model_manifest_digest: String,
-    runtime_manifest_digest: String,
-    zero_persistent_disk_write: bool,
-    zero_network_egress_violation: bool,
-    no_sensitive_logging: bool,
-}
-
-fn main() {
-    let audit: AuditSummary = read_private_input();
-
-    // 断言 1：没有持久化磁盘写入
-    assert_eq!(
-        audit.persistent_disk_writes, 0,
-        "Persistent disk write detected"
-    );
-
-    // 断言 2：没有非法网络出站
-    assert_eq!(
-        audit.network_egress_violations, 0,
-        "Network egress violation detected"
-    );
-
-    // 断言 3：没有记录请求体
-    assert!(!audit.request_body_logged);
-
-    // 断言 4：没有记录响应体
-    assert!(!audit.response_body_logged);
-
-    // 断言 5：模型摘要必须存在
-    assert!(audit.model_manifest_digest.starts_with("sha256:"));
-
-    // 断言 6：运行时摘要必须存在
-    assert!(audit.runtime_manifest_digest.starts_with("sha256:"));
-
-    let commitment = PublicCommitment {
-        session_id: audit.session_id.clone(),
-        model_manifest_digest: audit.model_manifest_digest.clone(),
-        runtime_manifest_digest: audit.runtime_manifest_digest.clone(),
-        zero_persistent_disk_write: true,
-        zero_network_egress_violation: true,
-        no_sensitive_logging: true,
-    };
-
-    commit_public_output(&commitment);
-}
-```
-
-实际接入 RISC Zero 或 SP1 时，需要替换：
-
-- `read_private_input`
-- `commit_public_output`
-- 序列化方式
-- 证明生成 API
-- 验证 API
-
----
-
-### 6.2 PoC 证明对象
-
-zkVM 不证明：
-
-```text
-模型输出是否正确
-```
-
-也不证明：
-
-```text
-Transformer 矩阵乘法是否正确
-```
-
-只证明：
-
-```text
-如果输入审计摘要为 A，
-则 A 满足零留存策略，
-并产生公开承诺 B。
-```
-
----
-
-## Step 7：实现证明服务
-
-证明服务负责：
-
-1. 接收审计摘要；
-2. 调用 zkVM Guest；
-3. 生成证明；
-4. 保存证明包；
-5. 提供查询接口。
-
-### 接口设计
-
-```http
-POST /zro/proof
-Content-Type: application/json
-
-{
-  "audit_summary": { ... }
-}
-```
-
-返回：
-
-```json
-{
-  "proof_id": "proof-xxx",
-  "status": "ready",
-  "proof_uri": "/zro/attestation/proof-xxx"
-}
-```
-
-查询：
-
-```http
-GET /zro/attestation/proof-xxx
-```
-
-返回完整证明包。
-
----
-
-## Step 8：实现本地验证代理
-
-### `zro-proxy` 职责
-
-```text
-Client -> zro-proxy -> Inference Service
-```
-
-`zro-proxy` 必须做以下校验：
-
-1. 响应状态码是否为 200；
-2. 是否包含必要 Header；
-3. 模型摘要是否与本地信任清单一致；
-4. 运行时摘要是否与本地信任清单一致；
-5. 证明包是否存在；
-6. 证明是否有效；
-7. 审计摘要是否满足策略；
-8. 若不满足，则阻断。
-
----
-
-### 简化流程
-
-```python
-def verify_response(headers, body, trusted_manifests):
-    required_headers = [
-        "X-Zro-Session-Id",
-        "X-Zro-Model-Manifest-Digest",
-        "X-Zro-Runtime-Manifest-Digest",
-        "X-Zro-Audit-Digest",
-        "X-Zro-Proof-Id",
-        "X-Zro-Proof-Uri",
-        "X-Zro-Proof-System",
-        "X-Zro-Proof-Status",
-    ]
-
-    for header in required_headers:
-        if header not in headers:
-            raise VerificationError(f"Missing header: {header}")
-
-    model_digest = headers["X-Zro-Model-Manifest-Digest"]
-    runtime_digest = headers["X-Zro-Runtime-Manifest-Digest"]
-
-    if model_digest != trusted_manifests["model_manifest_digest"]:
-        raise VerificationError("Model manifest digest mismatch")
-
-    if runtime_digest != trusted_manifests["runtime_manifest_digest"]:
-        raise VerificationError("Runtime manifest digest mismatch")
-
-    proof_status = headers["X-Zro-Proof-Status"]
-
-    if proof_status == "pending":
-        raise VerificationError("Proof pending: fail closed before releasing sensitive output")
-    if proof_status != "ready":
-        raise VerificationError("Invalid proof status")
-
-    verification = verify_receipt(
-        proof=proof_bytes,
-        expected_image_id=trusted_manifests["proof_image_id"],
-        expected_nonce=headers["X-Zro-Nonce"],
-        expected_request_commitment=headers["X-Zro-Request-Commitment"],
-        expected_policy_version=trusted_manifests["policy_version"],
-    )
-    if not verification.valid:
-        raise VerificationError("Cryptographic proof verification failed")
-    return True
-```
-
----
-
-### 推荐策略
-
-PoC 阶段建议：
-
-```text
-+-----------+----------------------------------+
-| 证明状态  | 代理行为                         |
-+-----------+----------------------------------+
-| `ready`   | 立即验证证明                     |
-+-----------+----------------------------------+
-| `pending` | 拒绝敏感请求；仅允许事后审计流程 |
-+-----------+----------------------------------+
-| `failed`  | 阻断                             |
-+-----------+----------------------------------+
-| 缺失      | 阻断                             |
-+-----------+----------------------------------+
-```
-
-如果为了演示强安全模式，可以配置：
-
-```env
-ZRO_PROXY_REQUIRE_PROOF=ready
-```
-
-即必须证明就绪才放行。
-
----
-
+在前述链路稳定后再接入 llama.cpp、vLLM 或 SGLang。真实引擎不是 SP1 proof 链路完成的前置条件，接入后必须重新验证缓存、日志、KV cache、CPU offload 和显存生命周期。
 # 9. PoC 验收标准
 
 PoC 是否成功，应使用以下验收标准判断。
@@ -1869,7 +1110,7 @@ export ZRO_POC_FORCE_NETWORK_EGRESS_VIOLATION=1
 +----------------+-------------------------------------+
 | Week 1         | 完成一周版                          |
 +----------------+-------------------------------------+
-| Week 2 Day 1-2 | 选定 RISC Zero 或 SP1，跑通官方示例 |
+| Week 2 Day 1-2 | 固定 SP1 6.8.1，跑通官方示例 |
 +----------------+-------------------------------------+
 | Week 2 Day 3-4 | 将审计摘要接入 zkVM                 |
 +----------------+-------------------------------------+
@@ -1975,28 +1216,27 @@ export ZRO_POC_FORCE_NETWORK_EGRESS_VIOLATION=1
 
 ---
 
-## 15.2 zkVM 核查清单
+## 15.2 SP1 核查清单
 
 ```text
-+--------------+------------------------------------------------------------+
-| 项目         | 核查内容                                                   |
-+--------------+------------------------------------------------------------+
-| RISC Zero    | 当前 stable 版本、Guest 程序模板、Verifier API、Proof 格式 |
-+--------------+------------------------------------------------------------+
-| SP1          | 当前 stable 版本、Prover/Verifier API、证明大小、验证性能  |
-+--------------+------------------------------------------------------------+
-| 证明序列化   | 是否使用 bincode、JSON、protobuf                           |
-+--------------+------------------------------------------------------------+
-| 验证器语言   | Rust、Go、Python 绑定是否成熟                              |
-+--------------+------------------------------------------------------------+
-| 证明大小     | 是否适合放入 Header 或独立接口                             |
-+--------------+------------------------------------------------------------+
-| 证明生成时间 | 是否满足异步证明要求                                       |
-+--------------+------------------------------------------------------------+
++----------------------+---------------------------------------------------------+
+| 项目                 | 核查内容                                                |
++----------------------+---------------------------------------------------------+
+| SP1 版本             | 固定为 6.8.1，并记录官方 tag commit                    |
++----------------------+---------------------------------------------------------+
+| Guest program ID     | 是否与 verifier 信任清单一致                            |
++----------------------+---------------------------------------------------------+
+| Prover API           | stdin JSON、execute、prove 的输入输出是否稳定           |
++----------------------+---------------------------------------------------------+
+| Verifier API         | proof bytes 和 public values 是否独立验证                |
++----------------------+---------------------------------------------------------+
+| Bundle serialization | proof/public values 是否使用 base64 JSON                |
++----------------------+---------------------------------------------------------+
+| Process boundary     | Python 与 Rust CLI 的超时、退出码、stderr 是否受控      |
++----------------------+---------------------------------------------------------+
+| Proof latency        | 同步 POC 请求的证明生成时间是否记录                     |
++----------------------+---------------------------------------------------------+
 ```
-
----
-
 ## 15.3 机密计算核查清单
 
 ```text
@@ -2173,7 +1413,7 @@ PoC 成功的标志不是“证明绝对安全”，而是能够现场演示：
 建议你按以下顺序启动：
 
 1. **第一周**：完成 Mock Inference + Model Manifest + Runtime Manifest + Proxy Header 校验。
-2. **第二周**：接入 RISC Zero 或 SP1，完成 Audit Summary 证明。
+2. **第二周**：接入 SP1 6.8.1，完成 Audit Summary 证明。
 3. **第三周**：接入只读 Docker 与小模型推理服务。
 4. **第四周**：完成异常测试、演示脚本、验收报告。
 
@@ -2213,9 +1453,9 @@ PoC 成功的标志不是“证明绝对安全”，而是能够现场演示：
 1. Docker 官方 tmpfs 文档说明，tmpfs 数据可能被写入 swap 文件，因此 tmpfs 不能单独证明零落盘：
    https://docs.docker.com/engine/storage/tmpfs/
 
-2. RISC Zero 官方文档说明，receipt 证明的是指定 Image ID 程序产生了 journal；开发模式生成的 fake receipt 不包含真实证明：
-   https://dev.risczero.com/api/zkvm/receipts
-   https://dev.risczero.com/api/generating-proofs/dev-mode
+2. SP1 官方文档和锁定源码用于确认本项目的版本、执行、证明和验证边界：
+   https://docs.succinct.xyz/docs/sp1/getting-started/install
+   https://github.com/succinctlabs/sp1/tree/v6.8.1
 
 3. vLLM 官方安全文档说明，prefix cache 可能产生跨租户 timing side-channel，并建议使用不可预测的 cache_salt；社区 issue 还显示媒体预处理缓存需要单独关闭：
    https://docs.vllm.ai/en/stable/usage/security/
@@ -2233,8 +1473,6 @@ PoC 成功的标志不是“证明绝对安全”，而是能够现场演示：
 ```text
 +-----------+---------+--------------+----------------------------------------------------+
 | 项目      | 版本    | 发布日期 UTC | 发布记录                                           |
-+-----------+---------+--------------+----------------------------------------------------+
-| RISC Zero | v3.0.6  | 2026-07-17   | github.com/risc0/risc0/releases/tag/v3.0.6         |
 +-----------+---------+--------------+----------------------------------------------------+
 | SP1       | v6.8.1  | 2026-09-24   | github.com/succinctlabs/sp1/releases/tag/v6.8.1    |
 +-----------+---------+--------------+----------------------------------------------------+
@@ -2301,11 +1539,78 @@ TEE/远程证明/真实内核采集       -> 生产信任：当前不足
 
 ## 19.6 完成定义
 
-本 PRD 只有在以下条件全部满足时，才可以把 POC 标记为完成：
+本项目以“真实 SP1 proof 接入 Python 请求链路”为 POC 完成边界，而不是以生产级零留存为完成边界。
 
-1. 真实 verifier 验证 receipt、Image ID、nonce、请求承诺、策略版本和有效期。
-2. pending、fake receipt、重放证明、摘要替换和模型替换全部被拒绝。
-3. 审计采集器至少有一个独立于 Mock 服务的受控证据来源，并明确记录剩余假设。
-4. Linux/WSL2 主机的 swap、休眠、崩溃转储、容器日志、框架缓存和可写挂载均有测试结果。
-5. 非流式请求先完成验证再向调用方交付；流式模式单独标记为尚未达到同等保证。
-6. 验收报告逐条区分“测试观察到的事实”和“依赖信任假设的推断”。
+```text
++------+----------------------------------------------+--------------------------------------+
+| 编号 | 完成条件                                     | 验收证据                             |
++------+----------------------------------------------+--------------------------------------+
+| P1   | Python 能生成版本化 AuditInput               | schema 测试和错误输入测试             |
+| P2   | SP1 guest 只接受满足策略的输入               | exit_code、proof 和 verifier 日志     |
+| P3   | proof bundle 含 proof、public values、程序 ID | bundle schema 和篡改测试              |
+| P4   | Python proxy 独立调用 Rust verifier           | verified/rejected 集成测试            |
+| P5   | nonce、request commitment、digest、expiry 校验 | 重放、替换和过期测试                   |
+| P6   | 外部 audit harness 提供至少一类独立观察证据   | 文件、网络或日志测试报告               |
+| P7   | Docker read-only/tmpfs 有真实运行结果          | R1-R6 命令与结果                       |
+| P8   | 最终 Demo 可重复执行                           | 一键脚本和验收报告                     |
++------+----------------------------------------------+--------------------------------------+
+```
+
+完成 P1-P8 后，可以称为“受控环境下的 SP1 可验证零留存链路 POC”。仍然不能称为生产级零留存，也不能声称恶意 Root、被攻陷的采集器、交换空间、崩溃转储、GPU 显存或硬件漏洞已经被密码学证明不存在。
+
+## 19.7 最终 Demo 效果
+
+最终 Demo 由一个命令启动 Python service、Rust SP1 CLI/verifier adapter 和测试 harness，然后依次展示以下结果：
+
+```text
+[正常请求]
+Client -> Python proxy -> inference service
+                         |
+                         v
+                 external audit harness
+                         |
+                         v
+                    SP1 prover
+                         |
+                         v
+                 proof bundle ready
+                         |
+                         v
+                 SP1 verifier = valid
+                         |
+                         v
+              proxy releases response
+
+[违规或篡改请求]
+Client -> Python proxy -> bundle/proof mismatch
+                              |
+                              v
+                     SP1 verifier = rejected
+                              |
+                              v
+                     response is blocked
+```
+
+现场演示至少包含：
+
+1. 正常请求：显示 `proof_system=sp1`、固定 guest program ID、proof verification success，客户端收到响应。
+2. 修改模型文件：model manifest digest 变化，proxy 在 proof verification 前后均拒绝替换模型。
+3. 注入磁盘写入：SP1 guest 返回非零 exit code，不生成可接受的 ready proof。
+4. 注入网络外发或敏感日志：guest assertion 失败，proxy 阻断响应。
+5. 修改 proof bytes 或 public values：Rust verifier 拒绝，Python proxy 不释放响应。
+6. 重放旧 nonce 或替换 request commitment：bundle 与当前请求不绑定，proxy 拒绝。
+7. Docker 运行检查：根目录写入失败，`/tmp` 只存在于 tmpfs，容器结束后数据消失。
+
+最终 Demo 的核心视觉效果不是“模型回答得多聪明”，而是：
+
+```text
+策略满足 + proof 有效 + 请求绑定正确 + 运行时证据存在
+                         |
+                         v
+                      放行响应
+
+任意一项失败
+                         |
+                         v
+                      阻断响应
+```
