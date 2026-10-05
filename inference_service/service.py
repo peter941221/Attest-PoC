@@ -5,14 +5,15 @@ import uuid
 from typing import Any
 
 from zro_attest.binding import POLICY_VERSION, PROOF_TTL_SECONDS, request_commitment
-from zro_attest.protocol import create_audit_summary, digest_audit_summary
+from inference_service.audit import audit_overrides_from_env, create_session_audit
+from zro_attest.protocol import digest_audit_summary
 
 
-def build_mock_exchange(model_manifest_digest: str, runtime_manifest_digest: str, payload: dict[str, Any], nonce: str, *, now: int | None = None) -> tuple[dict[str, str], dict[str, Any], dict[str, Any]]:
+def build_mock_exchange(model_manifest_digest: str, runtime_manifest_digest: str, payload: dict[str, Any], nonce: str, *, now: int | None = None, audit_overrides: dict[str, Any] | None = None) -> tuple[dict[str, str], dict[str, Any], dict[str, Any]]:
     issued_at = int(time.time()) if now is None else now
     session_id = str(uuid.uuid4())
     proof_id = f"proof-{session_id}"
-    audit_summary = create_audit_summary(session_id, model_manifest_digest, runtime_manifest_digest)
+    audit_summary = create_session_audit(session_id, model_manifest_digest, runtime_manifest_digest, audit_overrides if audit_overrides is not None else audit_overrides_from_env())
     audit_summary.update({"nonce": nonce, "request_commitment": request_commitment(payload, nonce), "policy_version": POLICY_VERSION, "issued_at": issued_at, "expires_at": issued_at + PROOF_TTL_SECONDS})
     audit_digest = digest_audit_summary(audit_summary)
     bundle = {"bundle_version": "0.2.0", "proof_id": proof_id, "proof_system": "poc-mock", "status": "mock", "audit_summary": audit_summary, "audit_digest": audit_digest}

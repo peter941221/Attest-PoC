@@ -32,3 +32,8 @@ The current proof system is `poc-mock`; it checks consistency but is not a crypt
 A nonce is a one-time random challenge. The request commitment is a SHA-256 fingerprint of the request payload plus that nonce. The proxy compares both values so a response for one request cannot be replayed for another.
 
 The current `poc-mock` status is intentionally diagnostic, not a cryptographic proof. It checks that headers and audit data agree, but the project still needs a real zkVM verifier before a response can be called cryptographically verified.
+## Runtime Boundary Demo
+
+The `Dockerfile` runs as a non-root user with a read-only root filesystem when started with `--read-only` and a writable `/tmp` `tmpfs` mount. The environment variables `ZRO_POC_FORCE_DISK_WRITE=1`, `ZRO_POC_FORCE_EGRESS_VIOLATION=1`, `ZRO_POC_FORCE_REQUEST_LOG=1`, and `ZRO_POC_FORCE_RESPONSE_LOG=1` inject deterministic audit violations for demonstrations.
+
+Container verification requires a running Docker Linux engine. The current code has not claimed a container result when that daemon is unavailable.

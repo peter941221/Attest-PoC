@@ -10,6 +10,7 @@ The prototype does not prove that audit input is truthful and is not production-
 - `python scripts/gen_runtime_manifest.py --output manifests/runtime_manifest.json`
 - `python -m unittest discover -s tests -v`
 - `uvicorn inference_service.app:app --host 127.0.0.1 --port 8000`
+- `docker build -t zro-attest-poc:0.2.0 .`
 
 ## Project Structure
 - `zro_attest/`: deterministic hashing and protocol primitives.
@@ -26,7 +27,7 @@ Use Python 3.11+ standard-library code for the first milestone. Keep protocol fi
 The current workspace is not initialized as a Git repository. When Git is introduced, use focused branches and imperative commit subjects.
 
 ## Environment, Secrets & Deployment
-The current milestone uses FastAPI, Uvicorn, and HTTPX for local HTTP tests; no external services or secrets are required. Future Docker, proof-system, and inference-engine integrations must record pinned versions and runtime assumptions.
+The current milestone uses FastAPI, Uvicorn, and HTTPX for local HTTP tests; Docker is required for container verification, but the Docker daemon must be running. No external services or secrets are required. Future Docker, proof-system, and inference-engine integrations must record pinned versions and runtime assumptions.
 
 ## Known Pitfalls / Gotchas
 - A proof over an audit summary proves the summary satisfies policy; it does not prove the collector observed reality.
