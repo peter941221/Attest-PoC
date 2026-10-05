@@ -1,44 +1,21 @@
 from __future__ import annotations
 
+import time
 import uuid
 from typing import Any
 
+from zro_attest.binding import POLICY_VERSION, PROOF_TTL_SECONDS, request_commitment
 from zro_attest.protocol import create_audit_summary, digest_audit_summary
 
 
-def build_mock_exchange(model_manifest_digest: str, runtime_manifest_digest: str) -> tuple[dict[str, str], dict[str, Any], dict[str, Any]]:
+def build_mock_exchange(model_manifest_digest: str, runtime_manifest_digest: str, payload: dict[str, Any], nonce: str, *, now: int | None = None) -> tuple[dict[str, str], dict[str, Any], dict[str, Any]]:
+    issued_at = int(time.time()) if now is None else now
     session_id = str(uuid.uuid4())
     proof_id = f"proof-{session_id}"
     audit_summary = create_audit_summary(session_id, model_manifest_digest, runtime_manifest_digest)
+    audit_summary.update({"nonce": nonce, "request_commitment": request_commitment(payload, nonce), "policy_version": POLICY_VERSION, "issued_at": issued_at, "expires_at": issued_at + PROOF_TTL_SECONDS})
     audit_digest = digest_audit_summary(audit_summary)
-    attestation_bundle = {
-        "bundle_version": "0.1.0",
-        "proof_id": proof_id,
-        "proof_system": "poc-mock",
-        "proof_encoding": "json",
-        "proof_valid": True,
-        "audit_summary": audit_summary,
-        "audit_digest": audit_digest,
-    }
-    headers = {
-        "X-Zro-Session-Id": session_id,
-        "X-Zro-Model-Manifest-Digest": model_manifest_digest,
-        "X-Zro-Runtime-Manifest-Digest": runtime_manifest_digest,
-        "X-Zro-Audit-Digest": audit_digest,
-        "X-Zro-Proof-Id": proof_id,
-        "X-Zro-Proof-Uri": f"/zro/attestation/{proof_id}",
-        "X-Zro-Proof-System": "poc-mock",
-        "X-Zro-Proof-Status": "ready",
-    }
-    body = {
-        "id": session_id,
-        "object": "chat.completion",
-        "model": "zro-poc",
-        "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello from Zro PoC."}, "finish_reason": "stop"}],
-    }
-    return headers, body, attestation_bundle
-
-
-def build_mock_response(model_manifest_digest: str, runtime_manifest_digest: str) -> tuple[dict[str, str], dict[str, Any]]:
-    headers, body, _ = build_mock_exchange(model_manifest_digest, runtime_manifest_digest)
-    return headers, body
+    bundle = {"bundle_version": "0.2.0", "proof_id": proof_id, "proof_system": "poc-mock", "status": "mock", "audit_summary": audit_summary, "audit_digest": audit_digest}
+    headers = {"X-Zro-Session-Id": session_id, "X-Zro-Model-Manifest-Digest": model_manifest_digest, "X-Zro-Runtime-Manifest-Digest": runtime_manifest_digest, "X-Zro-Audit-Digest": audit_digest, "X-Zro-Proof-Id": proof_id, "X-Zro-Proof-Uri": f"/zro/attestation/{proof_id}", "X-Zro-Proof-System": "poc-mock", "X-Zro-Proof-Status": "mock", "X-Zro-Nonce": nonce, "X-Zro-Request-Commitment": audit_summary["request_commitment"], "X-Zro-Policy-Version": POLICY_VERSION}
+    body = {"id": session_id, "object": "chat.completion", "model": "zro-poc", "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello from Zro PoC."}, "finish_reason": "stop"}]}
+    return headers, body, bundle

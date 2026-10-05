@@ -1,58 +1,74 @@
 from __future__ import annotations
 
-import hashlib
-import json
+import time
 from typing import Any, Mapping
 
+from zro_attest.binding import PROOF_TTL_SECONDS, RequestContext
 from zro_attest.protocol import digest_audit_summary
 
 
 class VerificationError(ValueError):
-    """Raised when a response cannot be trusted by the PoC policy."""
+    """Raised when evidence fails the requested verification policy."""
 
 
-REQUIRED_HEADERS = ("X-Zro-Session-Id", "X-Zro-Model-Manifest-Digest", "X-Zro-Runtime-Manifest-Digest", "X-Zro-Audit-Digest", "X-Zro-Proof-Id", "X-Zro-Proof-Uri", "X-Zro-Proof-System", "X-Zro-Proof-Status")
+REQUIRED_HEADERS = ("X-Zro-Session-Id", "X-Zro-Model-Manifest-Digest", "X-Zro-Runtime-Manifest-Digest", "X-Zro-Audit-Digest", "X-Zro-Proof-Id", "X-Zro-Proof-Uri", "X-Zro-Proof-System", "X-Zro-Proof-Status", "X-Zro-Nonce", "X-Zro-Request-Commitment", "X-Zro-Policy-Version")
+
+
+def _normalized(headers: Mapping[str, str]) -> dict[str, str]:
+    return {name.lower(): value for name, value in headers.items()}
 
 
 def verify_response_headers(headers: Mapping[str, str], trusted: Mapping[str, str]) -> None:
+    normalized = _normalized(headers)
     for name in REQUIRED_HEADERS:
-        if not headers.get(name):
+        if not normalized.get(name.lower()):
             raise VerificationError(f"Missing header: {name}")
-    if headers["X-Zro-Model-Manifest-Digest"] != trusted["model_manifest_digest"]:
-        raise VerificationError("Model manifest digest mismatch")
-    if headers["X-Zro-Runtime-Manifest-Digest"] != trusted["runtime_manifest_digest"]:
-        raise VerificationError("Runtime manifest digest mismatch")
-    proof_status = headers["X-Zro-Proof-Status"]
-    if proof_status == "pending":
-        raise VerificationError("Proof pending: fail closed before releasing sensitive output")
-    if proof_status != "ready":
-        raise VerificationError("Invalid proof status")
+    if normalized["x-zro-model-manifest-digest"] != trusted["model_manifest_digest"]:
+        raise VerificationError("model_manifest_digest mismatch")
+    if normalized["x-zro-runtime-manifest-digest"] != trusted["runtime_manifest_digest"]:
+        raise VerificationError("runtime_manifest_digest mismatch")
 
 
-def verify_attestation_bundle(headers: Mapping[str, str], bundle: Mapping[str, Any], trusted: Mapping[str, str]) -> None:
+def check_mock_exchange(headers: Mapping[str, str], bundle: Mapping[str, Any], trusted: Mapping[str, str], expected: RequestContext, *, now: int | None = None) -> None:
+    """Check diagnostic consistency only; this never establishes proof validity."""
     verify_response_headers(headers, trusted)
-    if bundle.get("proof_id") != headers["X-Zro-Proof-Id"]:
+    normalized = _normalized(headers)
+    if normalized["x-zro-proof-status"] != "mock" or bundle.get("status") != "mock":
+        raise VerificationError("Expected mock status; mock data is not a cryptographic proof")
+    if bundle.get("bundle_version") != "0.2.0" or bundle.get("proof_system") != "poc-mock":
+        raise VerificationError("Mock bundle metadata mismatch")
+    if bundle.get("proof_id") != normalized["x-zro-proof-id"]:
         raise VerificationError("Proof ID mismatch")
-    if bundle.get("proof_system") != headers["X-Zro-Proof-System"]:
-        raise VerificationError("Proof system mismatch")
-    if bundle.get("proof_valid") is not True:
-        raise VerificationError("Mock proof is not valid")
-    audit_summary = bundle.get("audit_summary")
-    if not isinstance(audit_summary, dict):
+    if normalized["x-zro-proof-uri"] != f"/zro/attestation/{bundle['proof_id']}":
+        raise VerificationError("Proof URI mismatch")
+    summary = bundle.get("audit_summary")
+    if not isinstance(summary, dict):
         raise VerificationError("Missing audit summary")
-    if bundle.get("audit_digest") != headers["X-Zro-Audit-Digest"]:
-        raise VerificationError("Audit digest mismatch")
-    if digest_audit_summary(audit_summary) != headers["X-Zro-Audit-Digest"]:
+    try:
+        digest = digest_audit_summary(summary)
+    except (TypeError, ValueError) as error:
+        raise VerificationError("Invalid audit summary") from error
+    if digest != bundle.get("audit_digest") or digest != normalized["x-zro-audit-digest"]:
         raise VerificationError("Audit summary content mismatch")
-    if audit_summary.get("session_id") != headers["X-Zro-Session-Id"]:
-        raise VerificationError("Session ID mismatch")
-    if audit_summary.get("model_manifest_digest") != trusted["model_manifest_digest"]:
-        raise VerificationError("Audit model digest mismatch")
-    if audit_summary.get("runtime_manifest_digest") != trusted["runtime_manifest_digest"]:
-        raise VerificationError("Audit runtime digest mismatch")
-    if audit_summary.get("persistent_disk_writes") != 0:
-        raise VerificationError("Persistent disk write detected")
-    if audit_summary.get("network_egress_violations") != 0:
-        raise VerificationError("Network egress violation detected")
-    if audit_summary.get("request_body_logged") is not False or audit_summary.get("response_body_logged") is not False:
+    expected_fields = {"session_id": normalized["x-zro-session-id"], "model_manifest_digest": trusted["model_manifest_digest"], "runtime_manifest_digest": trusted["runtime_manifest_digest"], "nonce": expected.nonce, "request_commitment": expected.commitment, "policy_version": expected.policy_version}
+    for field, value in expected_fields.items():
+        if summary.get(field) != value:
+            raise VerificationError(f"Audit {field} mismatch")
+    for field, value in (("nonce", expected.nonce), ("request_commitment", expected.commitment), ("policy_version", expected.policy_version)):
+        if normalized["x-zro-" + field.replace("_", "-")] != value:
+            raise VerificationError(f"Header {field} mismatch")
+    issued_at, expires_at = summary.get("issued_at"), summary.get("expires_at")
+    current_time = int(time.time()) if now is None else now
+    if type(issued_at) is not int or type(expires_at) is not int or not issued_at <= current_time < expires_at or not 0 < expires_at - issued_at <= PROOF_TTL_SECONDS:
+        raise VerificationError("Expired or invalid validity window")
+    for field in ("persistent_disk_writes", "tmpfs_writes", "network_egress_total", "network_egress_allowed", "network_egress_violations"):
+        if type(summary.get(field)) is not int or summary[field] < 0:
+            raise VerificationError(f"Invalid audit counter: {field}")
+    if summary["network_egress_total"] != summary["network_egress_allowed"] + summary["network_egress_violations"]:
+        raise VerificationError("Inconsistent network counters")
+    if summary["persistent_disk_writes"] != 0 or summary["network_egress_violations"] != 0:
+        raise VerificationError("Zero-retention policy violation")
+    if summary.get("request_body_logged") is not False or summary.get("response_body_logged") is not False:
         raise VerificationError("Sensitive body logging detected")
+    if summary.get("status") != "success":
+        raise VerificationError("Audit session did not succeed")

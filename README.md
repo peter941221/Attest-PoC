@@ -27,3 +27,8 @@ uvicorn inference_service.app:app --host 127.0.0.1 --port 8000
 ```
 
 The current proof system is `poc-mock`; it checks consistency but is not a cryptographic zkVM proof.
+## Request Binding Basics
+
+A nonce is a one-time random challenge. The request commitment is a SHA-256 fingerprint of the request payload plus that nonce. The proxy compares both values so a response for one request cannot be replayed for another.
+
+The current `poc-mock` status is intentionally diagnostic, not a cryptographic proof. It checks that headers and audit data agree, but the project still needs a real zkVM verifier before a response can be called cryptographically verified.

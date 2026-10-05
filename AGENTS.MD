@@ -8,7 +8,8 @@ The prototype does not prove that audit input is truthful and is not production-
 ## Commands
 - `python scripts/gen_model_manifest.py --model-dir <path> --output manifests/model_manifest.json`
 - `python scripts/gen_runtime_manifest.py --output manifests/runtime_manifest.json`
-- `python -m unittest discover -s tests -v`\n- `uvicorn inference_service.app:app --host 127.0.0.1 --port 8000`
+- `python -m unittest discover -s tests -v`
+- `uvicorn inference_service.app:app --host 127.0.0.1 --port 8000`
 
 ## Project Structure
 - `zro_attest/`: deterministic hashing and protocol primitives.
@@ -19,13 +20,13 @@ The prototype does not prove that audit input is truthful and is not production-
 - `docs/001-PRD.txt`: product and security boundary specification.
 
 ## Coding Conventions & Review Expectations
-Use Python 3.11+ standard-library code for the first milestone. Keep protocol fields explicit and deterministic. Security checks fail closed and have negative tests. Never treat `pending` as verified.
+Use Python 3.11+ standard-library code for the first milestone. Keep protocol fields explicit and deterministic. Security checks fail closed and have negative tests. Never treat `pending` or `mock` as verified. `mock` only means diagnostic consistency checks are available.
 
 ## Git, Branching & PR Norms
 The current workspace is not initialized as a Git repository. When Git is introduced, use focused branches and imperative commit subjects.
 
 ## Environment, Secrets & Deployment
-The current milestone has no external services or secrets. Future Docker, proof-system, and inference-engine integrations must record pinned versions and runtime assumptions.
+The current milestone uses FastAPI, Uvicorn, and HTTPX for local HTTP tests; no external services or secrets are required. Future Docker, proof-system, and inference-engine integrations must record pinned versions and runtime assumptions.
 
 ## Known Pitfalls / Gotchas
 - A proof over an audit summary proves the summary satisfies policy; it does not prove the collector observed reality.
