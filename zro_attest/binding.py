@@ -7,7 +7,7 @@ import secrets
 from dataclasses import dataclass
 from typing import Any
 
-POLICY_VERSION = "0.2.0"
+POLICY_VERSION = "0.3.0"
 PROOF_TTL_SECONDS = 60
 
 

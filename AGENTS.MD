@@ -12,7 +12,9 @@ The prototype does not prove that audit input is truthful and is not production-
 - `uvicorn inference_service.app:app --host 127.0.0.1 --port 8000`
 - `docker build -t zro-attest-poc:0.2.0 .`
 - WSL2: `cargo +succinct check --locked --manifest-path proof_service/Cargo.toml`
-- WSL2: `cargo +succinct run --release --manifest-path proof_service/Cargo.toml -p proof-host`
+- WSL2: `cargo +succinct run --locked --release --manifest-path proof_service/Cargo.toml -p proof-host`
+- SP1 prove: pipe versioned `AuditInput` JSON to `proof-host`; verify: append `--verify` and pipe the bundle JSON.
+- Real HTTP backend: set `ZRO_PROOF_BACKEND=sp1` and configure `ZRO_SP1_PROOF_COMMAND` as a JSON command array.
 
 ## Project Structure
 - `zro_attest/`: deterministic hashing and protocol primitives.
@@ -38,3 +40,4 @@ The current milestone uses FastAPI, Uvicorn, HTTPX, and SP1 v6.8.1. SP1 proving 
 - `tmpfs` is temporary memory storage, not by itself proof that data never reaches swap, crash dumps, logs, or backups.
 - SP1 requires the Succinct Rust toolchain; Windows-native cargo cannot compile `sp1-jit` because it uses Unix file descriptors and shared memory.
 - SP1 `execute()` reports guest assertion failures through `ExecutionReport.exit_code`; check for a non-zero exit code instead of assuming the future resolves to `Err`. Only exit code 0 is an accepted policy execution.
+- The Python service defaults to `poc-mock` for tests. `sp1` mode requires a Linux/WSL2 CLI command and returns HTTP 503 when proof generation is unavailable.

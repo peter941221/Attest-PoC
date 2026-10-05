@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import time
 from typing import Annotated, Any
 
@@ -7,7 +8,8 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from inference_service.service import build_mock_exchange
+from inference_service.service import build_mock_exchange, build_sp1_exchange
+from zro_attest.proof_cli import ProofCliError
 from zro_attest.binding import validate_nonce
 
 
@@ -27,17 +29,20 @@ class ChatRequest(BaseModel):
 def create_app(*, capacity: int = 128) -> FastAPI:
     if capacity < 1:
         raise ValueError("Attestation capacity must be positive")
-    service = FastAPI(title="Zro Attest Mock Inference Service", version="0.2.0")
+    backend = os.environ.get("ZRO_PROOF_BACKEND", "mock")
+    if backend not in {"mock", "sp1"}:
+        raise ValueError("ZRO_PROOF_BACKEND must be mock or sp1")
+    service = FastAPI(title="Zro Attest Inference Service", version="0.3.0")
     attestations: dict[str, dict[str, Any]] = {}
 
     def prune() -> None:
-        expired = [key for key, bundle in attestations.items() if bundle["audit_summary"]["expires_at"] <= int(time.time())]
+        expired = [key for key, bundle in attestations.items() if bundle.get("expires_at", bundle.get("audit_summary", {}).get("expires_at", 0)) <= int(time.time())]
         for key in expired:
             del attestations[key]
 
     @service.get("/health")
     async def health() -> dict[str, str]:
-        return {"status": "ok", "proof_system": "poc-mock"}
+        return {"status": "ok", "proof_system": "sp1" if backend == "sp1" else "poc-mock"}
 
     @service.post("/v1/chat/completions")
     async def chat_completions(payload: ChatRequest, x_zro_nonce: Annotated[str, Header()]) -> JSONResponse:
@@ -51,7 +56,11 @@ def create_app(*, capacity: int = 128) -> FastAPI:
         if len(attestations) >= capacity:
             raise HTTPException(status_code=503, detail="Attestation capacity exhausted")
         request_payload = payload.model_dump(exclude_unset=True)
-        headers, body, bundle = build_mock_exchange("sha256:model", "sha256:runtime", request_payload, x_zro_nonce)
+        builder = build_sp1_exchange if backend == "sp1" else build_mock_exchange
+        try:
+            headers, body, bundle = builder("sha256:model", "sha256:runtime", request_payload, x_zro_nonce)
+        except ProofCliError as error:
+            raise HTTPException(status_code=503, detail="SP1 proof generation unavailable") from error
         attestations[bundle["proof_id"]] = bundle
         return JSONResponse(content=body, headers=headers)
 

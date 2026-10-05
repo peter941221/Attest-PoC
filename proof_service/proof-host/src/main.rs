@@ -1,7 +1,21 @@
-use proof_types::{AuditInput, PublicCommitment};
-use sp1_sdk::{include_elf, prelude::*, Prover, ProverClient, SP1PublicValues, SP1Stdin};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use proof_types::{AuditInput, ProofBundle, PublicCommitment, BUNDLE_VERSION, PROOF_SYSTEM, SP1_VERSION};
+use sha2::{Digest, Sha256};
+use sp1_sdk::{include_elf, prelude::*, Prover, ProverClient, SP1ProofWithPublicValues, SP1Stdin};
+use std::{env, error::Error, io::{self, Read}};
 
 const ELF: Elf = include_elf!("proof-program");
+
+fn guest_program_id() -> String {
+    let digest = Sha256::digest(&*ELF);
+    format!("sha256:{digest:x}")
+}
+
+fn read_stdin_json<T: serde::de::DeserializeOwned>() -> Result<T, Box<dyn Error>> {
+    let mut input = String::new();
+    io::stdin().read_to_string(&mut input)?;
+    Ok(serde_json::from_str(&input)?)
+}
 
 fn sample_input() -> AuditInput {
     AuditInput {
@@ -10,24 +24,20 @@ fn sample_input() -> AuditInput {
         runtime_manifest_digest: "sha256:runtime".to_string(),
         nonce: "00".repeat(32),
         request_commitment: "sha256:request".to_string(),
-        policy_version: "0.2.0".to_string(),
+        audit_digest: "sha256:audit".to_string(),
+        policy_version: "0.3.0".to_string(),
         persistent_disk_writes: 0,
         network_egress_total: 0,
         network_egress_allowed: 0,
         network_egress_violations: 0,
         request_body_logged: false,
         response_body_logged: false,
+        issued_at: 1791158400,
+        expires_at: 1791158460,
     }
 }
 
-#[tokio::main]
-async fn main() {
-    sp1_sdk::utils::setup_logger();
-    let input = sample_input();
-    let mut stdin = SP1Stdin::new();
-    stdin.write(&input);
-
-    let client = ProverClient::builder().cpu().build().await;
+async fn run_negative_sample_tests(client: &impl Prover, input: &AuditInput) -> Result<(), Box<dyn Error>> {
     for scenario in ["disk", "egress", "request_log", "response_log"] {
         let mut invalid = input.clone();
         match scenario {
@@ -40,61 +50,115 @@ async fn main() {
             "response_log" => invalid.response_body_logged = true,
             _ => unreachable!(),
         }
-        let mut invalid_stdin = SP1Stdin::new();
-        invalid_stdin.write(&invalid);
-        let (_, invalid_report) = client
-            .execute(ELF, invalid_stdin)
-            .await
-            .expect("SP1 execution infrastructure failed");
-        assert!(
-            invalid_report.exit_code != 0,
-            "guest accepted {scenario} with exit code {}",
-            invalid_report.exit_code
-        );
-        println!(
-            "rejected invalid audit: {scenario} (guest exit code {})",
-            invalid_report.exit_code
-        );
+        let mut stdin = SP1Stdin::new();
+        stdin.write(&invalid);
+        let (_, report) = client.execute(ELF, stdin).await?;
+        if report.exit_code == 0 {
+            return Err(format!("guest accepted invalid sample: {scenario}").into());
+        }
+        eprintln!("rejected invalid audit: {scenario} (guest exit code {})", report.exit_code);
     }
-    let (mut output, report) = client
-        .execute(ELF, stdin.clone())
-        .await
-        .expect("SP1 execution failed");
-    println!(
-        "executed guest with {} instructions and exit code {}",
-        report.total_instruction_count(),
-        report.exit_code
-    );
-    assert_eq!(report.exit_code, 0, "valid guest execution failed");
+    Ok(())
+}
+async fn prove(input: AuditInput) -> Result<(), Box<dyn Error>> {
+    let mut stdin = SP1Stdin::new();
+    stdin.write(&input);
+    let client = ProverClient::builder().cpu().build().await;
+    let (mut output, report) = client.execute(ELF, stdin.clone()).await?;
+    if report.exit_code != 0 {
+        return Err(format!("guest rejected input with exit code {}", report.exit_code).into());
+    }
     let commitment = output.read::<PublicCommitment>();
-    assert_eq!(commitment.session_id, input.session_id);
-    assert_eq!(commitment.request_commitment, input.request_commitment);
+    if commitment.audit_digest != input.audit_digest {
+        return Err("guest commitment audit digest mismatch".into());
+    }
 
-    let proving_key = client.setup(ELF).await.expect("SP1 setup failed");
-    let proof = client
-        .prove(&proving_key, stdin)
-        .core()
-        .await
-        .expect("SP1 proving failed");
-    client
-        .verify(&proof, proving_key.verifying_key(), None)
-        .expect("SP1 verification failed");
-    let mut proved_values = proof.public_values.clone();
-    let proved_commitment = proved_values.read::<PublicCommitment>();
-    assert_eq!(
-        proved_commitment, commitment,
-        "proved output differs from execution output"
-    );
-    let mut tampered_proof = proof.clone();
-    let mut tampered_values = proof.public_values.to_vec();
-    tampered_values[0] ^= 1;
-    tampered_proof.public_values = SP1PublicValues::from(&tampered_values);
-    assert!(
-        client
-            .verify(&tampered_proof, proving_key.verifying_key(), None)
-            .is_err(),
-        "verifier accepted tampered public values"
-    );
-    println!("rejected proof with tampered public values");
-    println!("verified SP1 proof for the pinned guest program");
+    let proving_key = client.setup(ELF).await?;
+    let proof = client.prove(&proving_key, stdin).core().await?;
+    client.verify(&proof, proving_key.verifying_key(), None)?;
+    let serialized_proof = bincode::serialize(&proof)?;
+    let public_values = proof.public_values.to_vec();
+    let bundle = ProofBundle {
+        bundle_version: BUNDLE_VERSION.to_string(),
+        proof_id: format!("proof-{}", input.session_id),
+        proof_system: PROOF_SYSTEM.to_string(),
+        proof_system_version: SP1_VERSION.to_string(),
+        proof_status: "ready".to_string(),
+        proof_encoding: "base64-bincode".to_string(),
+        proof_bytes: STANDARD.encode(serialized_proof),
+        public_values: STANDARD.encode(public_values),
+        guest_program_id: guest_program_id(),
+        audit_digest: input.audit_digest,
+        session_id: input.session_id,
+        nonce: input.nonce,
+        request_commitment: input.request_commitment,
+        policy_version: input.policy_version,
+        model_manifest_digest: input.model_manifest_digest,
+        runtime_manifest_digest: input.runtime_manifest_digest,
+        issued_at: input.issued_at,
+        expires_at: input.expires_at,
+    };
+    println!("{}", serde_json::to_string(&bundle)?);
+    Ok(())
+}
+
+async fn verify(bundle: ProofBundle) -> Result<(), Box<dyn Error>> {
+    if bundle.bundle_version != BUNDLE_VERSION
+        || bundle.proof_system != PROOF_SYSTEM
+        || bundle.proof_system_version != SP1_VERSION
+        || bundle.proof_status != "ready"
+        || bundle.proof_encoding != "base64-bincode"
+        || bundle.guest_program_id != guest_program_id()
+    {
+        return Err("bundle metadata mismatch".into());
+    }
+    let proof_bytes = STANDARD.decode(bundle.proof_bytes)?;
+    let proof: SP1ProofWithPublicValues = bincode::deserialize(&proof_bytes)?;
+    let client = ProverClient::builder().cpu().build().await;
+    let proving_key = client.setup(ELF).await?;
+    client.verify(&proof, proving_key.verifying_key(), None)?;
+    let public_values = STANDARD.decode(bundle.public_values)?;
+    if proof.public_values.to_vec() != public_values {
+        return Err("public values mismatch".into());
+    }
+    let mut values = proof.public_values.clone();
+    let commitment = values.read::<PublicCommitment>();
+    if commitment.session_id != bundle.session_id
+        || commitment.model_manifest_digest != bundle.model_manifest_digest
+        || commitment.runtime_manifest_digest != bundle.runtime_manifest_digest
+        || commitment.nonce != bundle.nonce
+        || commitment.request_commitment != bundle.request_commitment
+        || commitment.audit_digest != bundle.audit_digest
+        || commitment.policy_version != bundle.policy_version
+        || !commitment.zero_persistent_disk_write
+        || !commitment.zero_network_egress_violation
+        || !commitment.no_sensitive_logging
+    {
+        return Err("public commitment mismatch".into());
+    }
+    println!("{{\"verified\":true,\"proof_id\":\"{}\"}}", bundle.proof_id);
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() {
+    sp1_sdk::utils::setup_logger();
+    let result = async {
+        match env::args().nth(1).as_deref() {
+            Some("--verify") => verify(read_stdin_json()?).await,
+            Some("--sample") => {
+                let input = sample_input();
+                let client = ProverClient::builder().cpu().build().await;
+                run_negative_sample_tests(&client, &input).await?;
+                prove(input).await
+            },
+            None => prove(read_stdin_json()?).await,
+            Some(mode) => Err(format!("unsupported mode: {mode}").into()),
+        }
+    }
+    .await;
+    if let Err(error) = result {
+        eprintln!("proof-host error: {error}");
+        std::process::exit(1);
+    }
 }

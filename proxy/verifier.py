@@ -5,6 +5,7 @@ from typing import Any, Mapping
 
 from zro_attest.binding import PROOF_TTL_SECONDS, RequestContext
 from zro_attest.protocol import digest_audit_summary
+from zro_attest.proof_cli import ProofCliError, verify_sp1
 
 
 class VerificationError(ValueError):
@@ -35,7 +36,7 @@ def check_mock_exchange(headers: Mapping[str, str], bundle: Mapping[str, Any], t
     normalized = _normalized(headers)
     if normalized["x-zro-proof-status"] != "mock" or bundle.get("status") != "mock":
         raise VerificationError("Expected mock status; mock data is not a cryptographic proof")
-    if bundle.get("bundle_version") != "0.2.0" or bundle.get("proof_system") != "poc-mock":
+    if bundle.get("bundle_version") != "0.3.0" or bundle.get("proof_system") != "poc-mock":
         raise VerificationError("Mock bundle metadata mismatch")
     if bundle.get("proof_id") != normalized["x-zro-proof-id"]:
         raise VerificationError("Proof ID mismatch")
@@ -72,3 +73,41 @@ def check_mock_exchange(headers: Mapping[str, str], bundle: Mapping[str, Any], t
         raise VerificationError("Sensitive body logging detected")
     if summary.get("status") != "success":
         raise VerificationError("Audit session did not succeed")
+def check_sp1_exchange(headers: Mapping[str, str], bundle: Mapping[str, Any], trusted: Mapping[str, str], expected: RequestContext, *, now: int | None = None, verifier_command: list[str] | None = None) -> None:
+    """Verify a real SP1 bundle and its HTTP/request bindings."""
+    verify_response_headers(headers, trusted)
+    normalized = _normalized(headers)
+    if normalized["x-zro-proof-status"] != "ready" or bundle.get("proof_status") != "ready":
+        raise VerificationError("SP1 proof is not ready")
+    if bundle.get("bundle_version") != "0.3.0" or bundle.get("proof_system") != "sp1" or bundle.get("proof_system_version") != "6.8.1":
+        raise VerificationError("SP1 bundle metadata mismatch")
+    if normalized["x-zro-proof-system"] != "sp1":
+        raise VerificationError("Unexpected proof system")
+    if normalized["x-zro-audit-digest"] != bundle.get("audit_digest"):
+        raise VerificationError("Audit digest mismatch")
+    if bundle.get("proof_id") != normalized["x-zro-proof-id"]:
+        raise VerificationError("Proof ID mismatch")
+    if normalized["x-zro-proof-uri"] != f"/zro/attestation/{bundle['proof_id']}":
+        raise VerificationError("Proof URI mismatch")
+    expected_fields = {
+        "session_id": normalized["x-zro-session-id"],
+        "model_manifest_digest": trusted["model_manifest_digest"],
+        "runtime_manifest_digest": trusted["runtime_manifest_digest"],
+        "nonce": expected.nonce,
+        "request_commitment": expected.commitment,
+        "policy_version": expected.policy_version,
+    }
+    for field, value in expected_fields.items():
+        if bundle.get(field) != value:
+            raise VerificationError(f"SP1 bundle {field} mismatch")
+    for field, value in (("nonce", expected.nonce), ("request_commitment", expected.commitment), ("policy_version", expected.policy_version)):
+        if normalized["x-zro-" + field.replace("_", "-")] != value:
+            raise VerificationError(f"Header {field} mismatch")
+    issued_at, expires_at = bundle.get("issued_at"), bundle.get("expires_at")
+    current_time = int(time.time()) if now is None else now
+    if type(issued_at) is not int or type(expires_at) is not int or not issued_at <= current_time < expires_at or not 0 < expires_at - issued_at <= PROOF_TTL_SECONDS:
+        raise VerificationError("Expired or invalid validity window")
+    try:
+        verify_sp1(bundle, command=verifier_command)
+    except ProofCliError as error:
+        raise VerificationError(f"SP1 proof verification failed: {error}") from error

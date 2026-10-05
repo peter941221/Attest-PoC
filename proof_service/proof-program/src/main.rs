@@ -32,6 +32,7 @@ pub fn main() {
         runtime_manifest_digest: audit.runtime_manifest_digest,
         nonce: audit.nonce,
         request_commitment: audit.request_commitment,
+        audit_digest: audit.audit_digest,
         policy_version: audit.policy_version,
         zero_persistent_disk_write: true,
         zero_network_egress_violation: true,

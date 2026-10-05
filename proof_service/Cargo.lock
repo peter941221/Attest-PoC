@@ -2715,7 +2715,12 @@ dependencies = [
 name = "proof-host"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "bincode",
  "proof-types",
+ "serde",
+ "serde_json",
+ "sha2",
  "sp1-build",
  "sp1-sdk",
  "tokio",
@@ -2734,6 +2739,7 @@ name = "proof-types"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]
