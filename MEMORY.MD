@@ -1,0 +1,6 @@
+# Project memory for the PRD review
+# MEMORY.MD
+
+2026-10-05: Reviewed docs/001-PRD.txt against Docker tmpfs, RISC Zero, vLLM, NVIDIA Trusted Computing, Apple PCC, Privatemode and Tinfoil sources. Key invariant: zkVM proves the supplied audit input satisfies policy; it does not prove the audit input is truthful. The PRD now requires fail-closed proof handling, request/nonce binding, separate model manifest and artifact digests, explicit swap/cache/log limits, and a production-boundary disclaimer. ASCII tables are rendered with aligned text fences.
+
+2026-10-05: Started implementation with a Python standard-library verification core. Added deterministic SHA-256 file hashing and Merkle-root construction in zro_attest/manifest.py, audit summary and digest helpers in zro_attest/protocol.py, mock response metadata in inference_service/service.py, and fail-closed header verification in proxy/verifier.py. Added manifest generator entrypoints under scripts/ and six behavior tests under tests/. All tests pass with python -m unittest discover -s tests -v; this milestone intentionally does not claim cryptographic proof validity or collector truthfulness.

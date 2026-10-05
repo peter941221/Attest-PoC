@@ -1,0 +1,2311 @@
+
+
+# Zro 可验证零留存与模型完整性 PoC 技术文档
+## Project Zro-Attest PoC: Verifiable Zero-Retention & Model Integrity Prototype
+
+```text
++----------+----------------------------------------------------------------------------------------------------------+
+| 文档属性 | 说明                                                                                                     |
++----------+----------------------------------------------------------------------------------------------------------+
+| 文档名称 | Zro Verifiable Zero-Retention PoC                                                                        |
++----------+----------------------------------------------------------------------------------------------------------+
+| 项目代号 | Project Zro-Attest PoC                                                                                   |
++----------+----------------------------------------------------------------------------------------------------------+
+| 适用对象 | 单人或极小团队 PoC 原型                                                                                  |
++----------+----------------------------------------------------------------------------------------------------------+
+| 目标周期 | 1～4 周，取决于是否引入真实推理引擎                                                                      |
++----------+----------------------------------------------------------------------------------------------------------+
+| 核心目标 | 验证“可验证零留存（Verifiable Zero-Retention）”与“模型完整性（Model Integrity）”的端到端链路         |
++----------+----------------------------------------------------------------------------------------------------------+
+| 非目标   | 不追求生产级高可用、高并发、完整抗 Root 篡改、完整侧信道防护                                             |
++----------+----------------------------------------------------------------------------------------------------------+
+| 推荐硬件 | 普通开发机即可；有 GPU 更佳，无 GPU 也可做 Mock 版本                                                     |
++----------+----------------------------------------------------------------------------------------------------------+
+| 信任边界 | PoC 阶段采用受控信任模型（Controlled Trust Model），生产阶段需升级为硬件信任根（Hardware Root of Trust） |
++----------+----------------------------------------------------------------------------------------------------------+
+```
+
+---
+
+# 1. PoC 定位与核心结论
+
+## 1.1 PoC 的目标
+
+本 PoC 的目标不是证明“Zro 绝对安全”，而是证明以下四件事在工程上可以形成闭环：
+
+1. **模型完整性（Model Integrity）可以被密码学校验**
+   客户端可以验证 Zro 声称使用的模型权重文件是否与公开承诺一致。
+
+2. **运行时环境可以呈现无状态化（Stateless Runtime）**
+   推理容器可以运行在只读根文件系统（Read-only Rootfs）与临时内存文件系统（tmpfs）之上，避免用户输入落盘。
+
+3. **零留存状态可以被形式化断言（Zero-Retention Assertion）**
+   可以通过轻量证明程序证明：某次会话对应的审计摘要中，持久化磁盘写入为零、非法网络出站为零、模型摘要一致。
+
+4. **客户端可以执行本地校验（Client-side Verification）**
+   Coding Agent 或本地代理（Local Proxy）可以检查响应头、证明包（Attestation Bundle）和模型摘要，若不匹配则阻断请求。
+
+---
+
+## 1.2 PoC 的核心原则
+
+### 原则一：不证明模型推理计算本身
+
+PoC 不做全量零知识机器学习（zkML，Zero-Knowledge Machine Learning）证明。
+原因：对大语言模型（LLM，Large Language Model）做全量推理证明会导致证明生成成本极高，不适合实时业务。
+
+PoC 只证明：
+
+- 模型文件摘要一致；
+- 运行环境无持久化写入；
+- 无非法网络外发；
+- 会话状态摘要可验证。
+
+即：**不证明每一个 Token 的矩阵乘法正确，只证明受信任采集器提交的审计摘要满足零留存策略。**
+审计摘要的真实性不由 zkVM 自动保证；若采集器可以被宿主机或服务进程伪造，证明只覆盖“摘要到断言”的计算链路。
+
+---
+
+### 原则二：推理数据面与密码学可信面解耦
+
+PoC 采用双平面设计：
+
+- **数据面（Data Plane）**：负责生成 Token，优先保证低延迟。
+- **可信面（Trust Plane）**：负责生成模型摘要、运行时摘要、审计摘要和证明包。
+
+PoC 强安全模式要求在交付敏感响应前完成证明验证；证明生成可以异步，但只能用于事后审计，不能把 pending 当作已验证放行。
+
+---
+
+### 原则三：PoC 必须诚实标注信任边界
+
+PoC 版本不能证明“拥有 Root 权限的恶意服务商无法伪造审计日志”。
+要证明这一点，生产版必须引入可信执行环境（TEE，Trusted Execution Environment）、远程证明（Remote Attestation）或外部审计节点。
+
+因此，PoC 阶段要明确写清：
+
+> PoC 证明的是“验证链路可行”，不是“生产级抗恶意管理员攻击”。
+
+---
+
+# 2. PoC 版本可以证明什么，不能证明什么
+
+这是面向客户、管理层、安全团队时必须提前说清楚的部分。
+
+---
+
+## 2.1 PoC 可以证明什么
+
+### 2.1.1 可以证明：模型文件摘要可校验
+
+PoC 可以证明：
+
+- 模型权重文件可以构建默克尔树（Merkle Tree）；
+- 模型摘要可以写入公开清单（Model Manifest）；
+- 服务端启动时可以重新计算摘要；
+- 客户端可以比对摘要；
+- 如果模型文件被篡改，客户端可以发现。
+
+这可以向客户演示：
+
+> Zro 不能在模型权重文件层面悄悄替换成带后门的模型版本。
+
+---
+
+### 2.1.2 可以证明：容器可以无持久化写入运行
+
+PoC 可以证明：
+
+- 容器以只读根文件系统（Read-only Rootfs）运行；
+- 临时写入只发生在内存文件系统（tmpfs），并且必须关闭主机/虚拟机交换空间、休眠、崩溃转储和持久化日志；Docker 官方警告 tmpfs 数据仍可能被写入 swap 文件；
+- 容器停止后，临时文件消失；
+- 用户请求内容不会写入容器镜像层；
+- 用户请求内容不会写入宿主磁盘目录。
+
+这可以向客户演示：
+
+> 在受控配置下，用户代码不会通过文件系统落盘。
+
+---
+
+### 2.1.3 可以证明：受信任输入下的审计策略可以被密码学证明
+
+PoC 可以证明：
+
+- 审计器可以收集会话摘要；
+- 摘要可以包含磁盘写入计数、网络出站计数、模型摘要、会话 ID；
+- 零知识虚拟机（zkVM，Zero-Knowledge Virtual Machine）可以对该摘要生成证明；
+- 客户端可以验证该证明；
+- 如果摘要被篡改，证明验证会失败。
+
+这可以向客户演示：
+
+> 在审计输入已被可信采集器保护的前提下，“零留存策略是否满足”可以变成可验证的密码学对象；这不是对真实系统行为的独立证明。
+
+---
+
+### 2.1.4 可以证明：客户端可以自动阻断异常
+
+PoC 可以证明：
+
+- 本地代理（Local Proxy）可以拦截请求；
+- 如果模型摘要不一致，代理可以阻断；
+- 如果证明缺失，且请求尚未发送敏感内容，代理可以阻断；
+- 如果证明验证失败，代理可以阻断；
+- 如果网络出站策略异常，代理可以提示风险。
+
+这可以向客户演示：
+
+> 开发者不需要信任 Zro 的口头承诺，本地工具可以做技术校验。
+
+---
+
+## 2.2 PoC 不能证明什么
+
+### 2.2.1 不能证明：真实环境下完全抗 Root 管理员攻击
+
+PoC 阶段如果没有真实 TEE，审计日志输入仍然可能被宿主机管理员伪造。
+
+因此不能声称：
+
+> “即使 Zro 内部恶意员工拥有 Root 权限，也绝对无法窃取或伪造数据。”
+
+要接近该能力，生产版需要：
+
+- CPU 级可信执行环境（CPU TEE），例如 Intel TDX、AMD SEV-SNP、AWS Nitro Enclaves；
+- 远程证明（Remote Attestation）；
+- 审计日志输入在可信飞地（Enclave）内生成；
+- 证明签名密钥由可信环境保护。
+
+---
+
+### 2.2.2 不能证明：GPU 显存不会被侧信道读取
+
+PoC 可以尽量避免数据落盘，但不能完全证明：
+
+- GPU 显存残留不会被同租户读取；
+- CUDA 上下文不会被恶意驱动读取；
+- 共享 GPU 场景下不存在侧信道（Side-Channel）泄漏。
+
+生产版需要补充：
+
+- 显存清洗（VRAM Sanitization）；
+- 会话结束释放 KV Cache；
+- 高敏客户使用独占 GPU；
+- 使用 GPU 隔离机制，如 MIG（Multi-Instance GPU）或 MPS（Multi-Process Service）策略；
+- 必要时使用 GPU 机密计算（Confidential Computing）。
+
+---
+
+### 2.2.3 不能证明：模型本身没有后门或价值观风险
+
+PoC 只能证明：
+
+> 当前模型文件与公开承诺的模型文件一致。
+
+但不能证明：
+
+> 上游开源模型本身没有训练数据投毒；
+> 模型不会在特定 Prompt 下产生恶意行为；
+> 模型没有隐藏的预训练后门。
+
+这属于模型供应链安全（Model Supply Chain Security）与模型安全对齐（Alignment Safety）问题。
+
+---
+
+### 2.2.4 不能证明：网络传输链路绝对安全
+
+PoC 可以证明服务端没有非法出站，但不能证明：
+
+- 客户端到 Zro 的网络链路不被中间人攻击（MITM，Man-in-the-Middle）；
+- 用户本地环境没有代理劫持；
+- TLS 证书校验策略完全正确；
+- 客户侧日志工具没有记录请求。
+
+### 2.2.5 不能证明：审计采集器没有漏报
+
+如果审计器由同一宿主机或推理服务生成，服务可以伪造“写入为零”的摘要。只有可信执行环境（TEE）、内核级强制策略、独立审计节点或等价的硬件信任根，才能把“采集器诚实”从假设升级为可验证属性。
+
+生产环境需要：
+
+- HTTPS/TLS；
+- 双向 TLS（mTLS，Mutual TLS）；
+- 证书固定（Certificate Pinning，可选）；
+- 客户端本地不记录请求体；
+- 企业专线（Private Network / Direct Connect，可选）。
+
+---
+
+# 3. PoC 信任模型
+
+## 3.1 PoC 信任假设
+
+PoC 阶段采用如下信任假设：
+
+```text
++---------------------+--------------------------------------------+
+| 组件                | PoC 信任假设                               |
++---------------------+--------------------------------------------+
+| 开发机 / PoC 服务器 | 假设物理与操作系统环境受控                 |
++---------------------+--------------------------------------------+
+| Docker / Podman     | 假设容器运行时配置正确                     |
++---------------------+--------------------------------------------+
+| 模型文件            | 假设初始下载的开源模型来源可信             |
++---------------------+--------------------------------------------+
+| 审计日志            | 假设审计器诚实生成，未接入真实抗篡改信任根 |
++---------------------+--------------------------------------------+
+| zkVM                | 假设 zkVM 框架本身密码学机制可信           |
++---------------------+--------------------------------------------+
+| 客户端验证器        | 假设验证器二进制未被篡改                   |
++---------------------+--------------------------------------------+
+| 网络链路            | 默认本地回环网络可信                       |
++---------------------+--------------------------------------------+
+```
+
+---
+
+## 3.2 生产版需要升级的信任边界
+
+生产版必须把 PoC 中“假设可信”的部分替换为“可验证可信”。
+
+```text
++------------------+--------------------------------------------------------------+
+| PoC 假设         | 生产版升级方式                                               |
++------------------+--------------------------------------------------------------+
+| 审计日志可信     | 将审计器放入 TEE，并结合远程证明                             |
++------------------+--------------------------------------------------------------+
+| 模型文件可信     | 使用公开签名、Sigstore/cosign、SBOM 与模型清单               |
++------------------+--------------------------------------------------------------+
+| 容器镜像可信     | 使用镜像签名、可重现构建（Reproducible Build）               |
++------------------+--------------------------------------------------------------+
+| 客户端验证器可信 | 提供开源验证器、固定版本、哈希校验                           |
++------------------+--------------------------------------------------------------+
+| 网络可信         | 使用 TLS/mTLS、证书校验、出站白名单                          |
++------------------+--------------------------------------------------------------+
+| 单机证明可信     | 引入多节点审计、第三方审计节点或透明日志（Transparency Log） |
++------------------+--------------------------------------------------------------+
+```
+
+---
+
+# 4. PoC 总体架构
+
+## 4.1 逻辑架构
+
+```text
+[ Coding Agent / curl / Test Client ]
+                 │
+                 ▼
+        [ zro-proxy PoC ]
+                 │
+                 ▼
+        [ Zro Inference Service PoC ]
+                 │
+                 ├── Model Manifest Service
+                 ├── Runtime Manifest Service
+                 ├── Audit Collector
+                 └── zkVM Proof Service
+```
+
+---
+
+## 4.2 PoC 组件职责
+
+### 4.2.1 Coding Agent / Test Client
+
+用于模拟真实用户请求。
+PoC 阶段可以直接使用 `curl`、Python 脚本或 IDE Agent。
+
+请求示例：
+
+```http
+POST /v1/chat/completions
+Content-Type: application/json
+
+{
+  "model": "qwen2.5-coder-poc",
+  "messages": [
+    {"role": "user", "content": "print hello zro"}
+  ]
+}
+```
+
+---
+
+### 4.2.2 zro-proxy PoC
+
+本地轻量代理，负责：
+
+- 转发请求到推理服务；
+- 校验响应头；
+- 拉取证明包（Attestation Bundle）；
+- 校验模型摘要；
+- 校验证明；
+- 若不匹配则阻断连接；
+- 输出可读审计结果。
+
+PoC 推荐使用 Python 或 Go。
+为了单人快速完成，推荐 Python + FastAPI + httpx。
+
+---
+
+### 4.2.3 Inference Service PoC
+
+推理服务有两种实现路径：
+
+#### 路径 A：Mock Inference Service
+
+适合单人快速验证架构闭环。
+
+特点：
+
+- 不依赖 GPU；
+- 返回固定或简单生成的 Token；
+- 重点验证 Header、Proof、Proxy 逻辑；
+- 1～2 周可完成。
+
+推荐作为第一阶段。
+
+---
+
+#### 路径 B：真实小模型推理服务
+
+适合更接近真实业务。
+
+可选：
+
+- SGLang；
+- vLLM；
+- llama.cpp；
+- transformers；
+- Ollama。
+
+PoC 建议：
+
+- 模型不要过大；
+- 优先使用 0.5B～1.5B 级别模型；
+- 若无 GPU，使用 llama.cpp 或 CPU 模式；
+- 若目标是证明工程链路，不必追求真实高并发。
+
+---
+
+### 4.2.4 Model Manifest Service
+
+负责生成和提供模型清单：
+
+- 模型文件列表；
+- 每个文件 SHA-256；
+- 默克尔根（Merkle Root）；
+- 模型来源；
+- 模型版本；
+- 构建时间；
+- 清单签名（可选）。
+
+---
+
+### 4.2.5 Runtime Manifest Service
+
+负责生成运行时清单：
+
+- 容器镜像摘要；
+- 启动命令；
+- 环境变量摘要；
+- 文件系统模式；
+- tmpfs 挂载点；
+- 推理引擎版本；
+- 模型清单摘要；
+- 会话策略。
+
+---
+
+### 4.2.6 Audit Collector
+
+PoC 阶段负责采集会话审计摘要。
+
+可采集内容：
+
+- 会话 ID；
+- 请求开始时间；
+- 请求结束时间；
+- 持久化磁盘写入次数；
+- tmpfs 写入次数；
+- 出站连接数；
+- 非法出站连接数；
+- 模型摘要；
+- 运行时摘要；
+- 响应 Token 数；
+- 错误码。
+
+PoC 阶段不要求完整 eBPF。
+可以先用：
+
+- 文件系统监控；
+- 容器只读策略；
+- 简单审计日志；
+- 模拟审计日志；
+- 后续可选接入 eBPF/bpftrace。
+
+---
+
+### 4.2.7 zkVM Proof Service
+
+负责把审计摘要输入到零知识虚拟机（zkVM）中，生成证明。
+
+PoC 可选：
+
+- RISC Zero；
+- Succinct SP1。
+
+推荐策略：
+
+```text
++-----------+----------------------------------------------------+
+| 选择      | 适合情况                                           |
++-----------+----------------------------------------------------+
+| RISC Zero | 希望工具链成熟、示例多、Rust 友好                  |
++-----------+----------------------------------------------------+
+| SP1       | 希望与 RISC 程序证明生态结合、未来接入云端证明服务 |
++-----------+----------------------------------------------------+
+```
+
+PoC 阶段二选一即可，不要同时做两个。
+
+---
+
+# 5. PoC 核心验证场景
+
+PoC 必须围绕以下五个场景设计。
+每个场景都要能现场演示。
+
+---
+
+## 场景一：正常请求通过验证
+
+用户请求经过 `zro-proxy`，推理服务返回：
+
+- Token 流；
+- 会话 ID；
+- 模型摘要；
+- 运行时摘要；
+- 证明包 ID。
+
+`zro-proxy` 验证通过后放行。
+
+演示结论：
+
+> 可验证零留存链路可以在不影响基本推理流程的情况下工作。
+
+---
+
+## 场景二：模型文件被篡改
+
+手动修改模型文件中的任意字节。
+重新启动服务或重新计算模型摘要。
+
+预期结果：
+
+- 模型摘要变化；
+- 与客户端本地信任清单不一致；
+- `zro-proxy` 阻断请求。
+
+演示结论：
+
+> 模型文件完整性可被客户端校验。
+
+---
+
+## 场景三：尝试向只读容器写入文件
+
+在推理容器内尝试写入根文件系统：
+
+```bash
+touch /should_fail.txt
+```
+
+预期结果：
+
+```text
+Read-only file system
+```
+
+演示结论：
+
+> 用户请求内容无法写入容器根文件系统。
+
+---
+
+## 场景四：审计摘要显示存在磁盘写入
+
+PoC 阶段可以构造一个异常审计摘要：
+
+```json
+{
+  "session_id": "demo-session",
+  "persistent_disk_writes": 1,
+  "tmpfs_writes": 3,
+  "egress_violations": 0
+}
+```
+
+zkVM 程序断言失败：
+
+```rust
+assert!(audit.persistent_disk_writes == 0);
+```
+
+预期结果：
+
+- 证明生成失败；
+- 或生成无效证明；
+- 客户端验证失败；
+- `zro-proxy` 阻断。
+
+演示结论：
+
+> 零留存策略可以被形式化为密码学断言。
+
+---
+
+## 场景五：审计摘要显示非法网络出站
+
+构造异常审计摘要：
+
+```json
+{
+  "session_id": "demo-session",
+  "persistent_disk_writes": 0,
+  "tmpfs_writes": 2,
+  "egress_violations": 1
+}
+```
+
+预期结果：
+
+- zkVM 断言失败；
+- 客户端验证失败；
+- `zro-proxy` 阻断。
+
+演示结论：
+
+> 数据不仅不能落盘，也不能通过非法网络通道外发。
+
+---
+
+# 6. PoC 技术选型
+
+## 6.1 推荐最小技术栈
+
+```text
++--------------+---------------------------+-----------------------+
+| 模块         | 推荐选择                  | 理由                  |
++--------------+---------------------------+-----------------------+
+| 推理服务     | Python FastAPI Mock       | 单人最快，无 GPU 依赖 |
++--------------+---------------------------+-----------------------+
+| 真实推理可选 | llama.cpp / vLLM / SGLang | 后期接入真实模型      |
++--------------+---------------------------+-----------------------+
+| 模型哈希     | SHA-256 + Merkle Tree     | 简单、可复现、易审计  |
++--------------+---------------------------+-----------------------+
+| 容器隔离     | Docker / Podman           | 成熟、易演示          |
++--------------+---------------------------+-----------------------+
+| 只读文件系统 | `--read-only` + tmpfs     | 直观证明无落盘        |
++--------------+---------------------------+-----------------------+
+| 审计采集     | JSON Audit Collector      | PoC 足够              |
++--------------+---------------------------+-----------------------+
+| zkVM         | RISC Zero 或 SP1          | 可证明轻量状态断言    |
++--------------+---------------------------+-----------------------+
+| 客户端代理   | Python FastAPI            | 开发快                |
++--------------+---------------------------+-----------------------+
+| 演示客户端   | curl / Python             | 简单直接              |
++--------------+---------------------------+-----------------------+
+```
+
+---
+
+## 6.2 不推荐 PoC 阶段引入的技术
+
+以下技术很重要，但不适合单人 PoC 第一周引入：
+
+```text
++--------------------+------------------------------------+
+| 技术               | 不建议 PoC 初期引入原因            |
++--------------------+------------------------------------+
+| 真实 eBPF 全量追踪 | 内核版本、权限、容器运行时兼容复杂 |
++--------------------+------------------------------------+
+| 生产级 TEE         | 需要云实例、远程证明、密钥管理     |
++--------------------+------------------------------------+
+| GPU 机密计算       | 成本高、环境复杂                   |
++--------------------+------------------------------------+
+| 完整 Kubernetes    | 增加部署复杂度                     |
++--------------------+------------------------------------+
+| 多节点共识审计     | 架构过重                           |
++--------------------+------------------------------------+
+| 完整密钥管理系统   | PoC 阶段可用本地密钥替代           |
++--------------------+------------------------------------+
+| 高并发压测         | 不属于 PoC 核心目标                |
++--------------------+------------------------------------+
+```
+
+---
+
+# 7. PoC 数据协议设计
+
+## 7.1 HTTP 响应头设计
+
+推理服务在响应头中返回以下字段：
+
+```http
+X-Zro-Session-Id: 01J9EXAMPLESESSIONID
+X-Zro-Model-Manifest-Digest: sha256:abcdef...
+X-Zro-Runtime-Manifest-Digest: sha256:123456...
+X-Zro-Audit-Digest: sha256:987654...
+X-Zro-Proof-Id: proof-01J9EXAMPLE
+X-Zro-Proof-Uri: /zro/attestation/proof-01J9EXAMPLE
+X-Zro-Proof-System: risc0-vX.Y.Z
+X-Zro-Proof-Status: ready | pending | failed
+
+强安全模式要求 `ready`；`pending` 只能表示事后审计，不能表示请求已获得发送前保证。
+```
+
+如果证明异步生成，允许先返回：
+
+```http
+X-Zro-Proof-Status: pending
+```
+
+客户端可稍后请求：
+
+```http
+GET /zro/attestation/proof-01J9EXAMPLE
+```
+
+---
+
+## 7.2 模型清单 Model Manifest
+
+文件示例：
+
+```json
+{
+  "manifest_version": "0.1.0",
+  "model_id": "qwen2.5-coder-poc",
+  "model_source": "local://models/qwen2.5-coder-poc",
+  "created_at": "2026-06-22T00:00:00Z",
+  "hash_algorithm": "sha256",
+  "merkle_root": "sha256:aaaaaaaaaaaaaaaa",
+  "files": [
+    {
+      "path": "model-00001-of-00002.safetensors",
+      "size_bytes": 4986802944,
+      "sha256": "bbbbbbbbbbbbbbbb"
+    },
+    {
+      "path": "model-00002-of-00002.safetensors",
+      "size_bytes": 3123456789,
+      "sha256": "cccccccccccccccc"
+    },
+    {
+      "path": "config.json",
+      "size_bytes": 1024,
+      "sha256": "dddddddddddddddd"
+    }
+  ]
+}
+```
+
+---
+
+## 7.3 运行时清单 Runtime Manifest
+
+文件示例：
+
+```json
+{
+  "manifest_version": "0.1.0",
+  "runtime_id": "zro-poc-runtime",
+  "container_image_digest": "sha256:eeeeeeeeeeee",
+  "engine": "mock-inference-v0.1.0",
+  "rootfs_mode": "read-only",
+  "tmpfs_mounts": [
+    "/tmp"
+  ],
+  "swap_disabled": true,
+  "log_request_body": false,
+  "log_response_body": false,
+  "model_manifest_digest": "sha256:aaaaaaaaaaaaaaaa",
+  "policy": {
+    "allow_persistent_disk_write": false,
+    "allow_unknown_network_egress": false,
+    "allow_request_body_logging": false,
+    "allow_response_body_logging": false
+  }
+}
+```
+
+---
+
+## 7.4 审计摘要 Audit Summary
+
+PoC 中 zkVM 实际证明的对象不是原始日志，而是审计摘要。
+
+```json
+{
+  "session_id": "01J9EXAMPLESESSIONID",
+  "model_manifest_digest": "sha256:aaaaaaaaaaaaaaaa",
+  "runtime_manifest_digest": "sha256:eeeeeeeeeeee",
+  "started_at": "2026-06-22T00:00:00Z",
+  "ended_at": "2026-06-22T00:00:02Z",
+  "persistent_disk_writes": 0,
+  "tmpfs_writes": 2,
+  "network_egress_total": 1,
+  "network_egress_allowed": 1,
+  "network_egress_violations": 0,
+  "request_body_logged": false,
+  "response_body_logged": false,
+  "status": "success"
+}
+```
+
+---
+
+## 7.5 证明包 Attestation Bundle
+
+```json
+{
+  "bundle_version": "0.1.0",
+  "proof_id": "proof-01J9EXAMPLE",
+  "proof_system": "risc0",
+  "proof_encoding": "base64",
+  "proof_bytes": "BASE64_PROOF",
+  "audit_summary": {
+    "session_id": "01J9EXAMPLESESSIONID",
+    "model_manifest_digest": "sha256:aaaaaaaaaaaaaaaa",
+    "model_artifact_root": "sha256:bbbbbbbbbbbbbbbb",
+    "runtime_manifest_digest": "sha256:eeeeeeeeeeee",
+    "persistent_disk_writes": 0,
+    "tmpfs_writes": 2,
+    "network_egress_violations": 0,
+    "request_body_logged": false,
+    "response_body_logged": false
+  },
+  "verifier_commitment": "sha256:ffffffffffffffff",
+  "created_at": "2026-06-22T00:00:03Z"
+}
+```
+
+---
+
+# 8. PoC 实施步骤
+
+下面按单人开发顺序展开。
+
+---
+
+## Step 0：准备 PoC 仓库结构
+
+建议目录：
+
+```text
+zro-attest-poc/
+├── README.md
+├── docs/
+│   ├── poc-spec.md
+│   ├── trust-model.md
+│   └── demo-script.md
+├── manifests/
+│   ├── model_manifest.json
+│   └── runtime_manifest.json
+├── scripts/
+│   ├── gen_model_manifest.py
+│   ├── gen_runtime_manifest.py
+│   ├── verify_manifest.py
+│   └── run_demo.sh
+├── inference_service/
+│   ├── app.py
+│   ├── audit.py
+│   └── requirements.txt
+├── proof_service/
+│   ├── Cargo.toml
+│   ├── host/
+│   │   └── main.rs
+│   └── guest/
+│       └── main.rs
+├── proxy/
+│   ├── app.py
+│   ├── verifier.py
+│   └── requirements.txt
+└── tests/
+    ├── test_model_manifest.py
+    ├── test_proxy_block.py
+    └── test_zero_retention.py
+```
+
+---
+
+## Step 1：生成模型清单
+
+### 目标
+
+为模型目录生成模型清单（Model Manifest）。
+
+### 推荐脚本
+
+`scripts/gen_model_manifest.py`
+
+核心逻辑：
+
+```python
+import hashlib
+import json
+from pathlib import Path
+
+CHUNK_SIZE = 4 * 1024 * 1024
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(CHUNK_SIZE):
+            h.update(chunk)
+    return h.hexdigest()
+
+def build_merkle_root(hashes: list[str]) -> str:
+    if not hashes:
+        return hashlib.sha256(b"empty").hexdigest()
+
+    level = [bytes.fromhex(h) for h in hashes]
+
+    while len(level) > 1:
+        next_level = []
+        for i in range(0, len(level), 2):
+            left = level[i]
+            right = level[i + 1] if i + 1 < len(level) else left
+            next_level.append(hashlib.sha256(left + right).digest())
+        level = next_level
+
+    return level[0].hex()
+
+def main():
+    model_dir = Path("models/qwen2.5-coder-poc")
+    files = []
+
+    for path in sorted(model_dir.rglob("*")):
+        if path.is_file():
+            digest = sha256_file(path)
+            files.append({
+                "path": str(path.relative_to(model_dir)),
+                "size_bytes": path.stat().st_size,
+                "sha256": digest,
+            })
+
+    hashes = [f["sha256"] for f in files]
+    merkle_root = build_merkle_root(hashes)
+
+    manifest = {
+        "manifest_version": "0.1.0",
+        "model_id": "qwen2.5-coder-poc",
+        "model_source": f"local://{model_dir}",
+        "hash_algorithm": "sha256",
+        "merkle_root": f"sha256:{merkle_root}",
+        "files": files,
+    }
+
+    out = Path("manifests/model_manifest.json")
+    out.write_text(json.dumps(manifest, indent=2))
+    print(f"Model manifest written to {out}")
+
+if __name__ == "__main__":
+    main()
+```
+
+运行：
+
+```bash
+python scripts/gen_model_manifest.py
+```
+
+输出：
+
+```text
+manifests/model_manifest.json
+```
+
+---
+
+## Step 2：生成运行时清单
+
+### 目标
+
+记录 PoC 运行时策略。
+
+简化实现：
+
+```python
+import json
+from pathlib import Path
+
+runtime_manifest = {
+    "manifest_version": "0.1.0",
+    "runtime_id": "zro-poc-runtime",
+    "engine": "mock-inference-v0.1.0",
+    "rootfs_mode": "read-only",
+    "tmpfs_mounts": ["/tmp"],
+    "swap_disabled": True,
+    "log_request_body": False,
+    "log_response_body": False,
+    "policy": {
+        "allow_persistent_disk_write": False,
+        "allow_unknown_network_egress": False,
+        "allow_request_body_logging": False,
+        "allow_response_body_logging": False,
+    },
+}
+
+out = Path("manifests/runtime_manifest.json")
+out.write_text(json.dumps(runtime_manifest, indent=2))
+print(f"Runtime manifest written to {out}")
+```
+
+运行：
+
+```bash
+python scripts/gen_runtime_manifest.py
+```
+
+---
+
+## Step 3：构建只读容器
+
+### Dockerfile 示例
+
+```dockerfile
+FROM python:3.12-slim
+
+WORKDIR /app
+
+COPY inference_service /app/inference_service
+COPY manifests /app/manifests
+COPY scripts /app/scripts
+
+RUN pip install --no-cache-dir fastapi uvicorn httpx
+
+EXPOSE 8000
+
+CMD ["uvicorn", "inference_service.app:app", "--host", "0.0.0.0", "--port", "8000"]
+```
+
+构建：
+
+```bash
+docker build -t zro-attest-poc:latest .
+```
+
+只读运行：
+
+```bash
+docker run --rm \
+  --name zro-attest-poc \
+  --read-only \
+  --tmpfs /tmp:rw,noexec,nosuid,size=256m \
+  -p 8000:8000 \
+  zro-attest-poc:latest
+```
+
+验证只读：
+
+```bash
+docker exec -it zro-attest-poc /bin/sh -c "touch /should_fail.txt"
+```
+
+预期：
+
+```text
+Read-only file system
+```
+
+验证临时目录可写但非持久：
+
+```bash
+docker exec -it zro-attest-poc /bin/sh -c "echo hello > /tmp/poc.txt && cat /tmp/poc.txt"
+```
+
+容器停止后：
+
+```bash
+docker stop zro-attest-poc
+```
+
+重新启动后，`/tmp/poc.txt` 不应存在。
+
+---
+
+## Step 4：实现 Mock 推理服务
+
+### `inference_service/app.py`
+
+```python
+import hashlib
+import json
+import time
+import uuid
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+
+app = FastAPI()
+
+MODEL_MANIFEST_PATH = Path("manifests/model_manifest.json")
+RUNTIME_MANIFEST_PATH = Path("manifests/runtime_manifest.json")
+
+def digest_file(path: Path) -> str:
+    return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+
+def load_json(path: Path):
+    return json.loads(path.read_text())
+
+@app.post("/v1/chat/completions")
+async def chat_completions(payload: dict):
+    session_id = str(uuid.uuid4())
+
+    model_manifest = load_json(MODEL_MANIFEST_PATH)
+    runtime_manifest = load_json(RUNTIME_MANIFEST_PATH)
+
+    model_manifest_digest = digest_file(MODEL_MANIFEST_PATH)
+    model_artifact_root = model_manifest["merkle_root"]
+    runtime_manifest_digest = digest_file(RUNTIME_MANIFEST_PATH)
+
+    audit_summary = {
+        "session_id": session_id,
+        "model_manifest_digest": model_manifest_digest,
+        "model_artifact_root": model_artifact_root,
+        "runtime_manifest_digest": runtime_manifest_digest,
+        "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "ended_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "persistent_disk_writes": 0,
+        "tmpfs_writes": 0,
+        "network_egress_total": 0,
+        "network_egress_allowed": 0,
+        "network_egress_violations": 0,
+        "request_body_logged": False,
+        "response_body_logged": False,
+        "status": "success",
+    }
+
+    audit_digest = "sha256:" + hashlib.sha256(
+        json.dumps(audit_summary, sort_keys=True).encode()
+    ).hexdigest()
+
+    proof_id = f"proof-{session_id}"
+
+    headers = {
+        "X-Zro-Session-Id": session_id,
+        "X-Zro-Model-Manifest-Digest": model_manifest_digest,
+        "X-Zro-Runtime-Manifest-Digest": runtime_manifest_digest,
+        "X-Zro-Audit-Digest": audit_digest,
+        "X-Zro-Proof-Id": proof_id,
+        "X-Zro-Proof-Uri": f"/zro/attestation/{proof_id}",
+        "X-Zro-Proof-System": "poc-mock-or-risc0",
+        "X-Zro-Proof-Status": "pending",
+    }
+
+    body = {
+        "id": session_id,
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": payload.get("model", "zro-poc"),
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": "Hello from Zro PoC. This is a mock response.",
+                },
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+        },
+    }
+
+    return JSONResponse(content=body, headers=headers)
+```
+
+启动：
+
+```bash
+uvicorn inference_service.app:app --host 127.0.0.1 --port 8000
+```
+
+测试：
+
+```bash
+curl -s -i http://127.0.0.1:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "qwen2.5-coder-poc",
+    "messages": [{"role": "user", "content": "hello"}]
+  }'
+```
+
+---
+
+## Step 5：实现审计采集器
+
+PoC 阶段可以先用“策略审计器（Policy Audit Collector）”。
+
+### 最小逻辑
+
+```python
+def create_audit_summary(session_id: str) -> dict:
+    return {
+        "session_id": session_id,
+        "persistent_disk_writes": 0,
+        "tmpfs_writes": 0,
+        "network_egress_violations": 0,
+        "request_body_logged": False,
+        "response_body_logged": False,
+    }
+```
+
+但为了演示异常，需要允许注入异常：
+
+```python
+import os
+
+def create_audit_summary(session_id: str, force_disk_write: bool = False):
+    persistent_disk_writes = 0
+
+    if os.getenv("ZRO_POC_FORCE_DISK_WRITE") == "1" or force_disk_write:
+        persistent_disk_writes = 1
+
+    return {
+        "session_id": session_id,
+        "persistent_disk_writes": persistent_disk_writes,
+        "tmpfs_writes": 0,
+        "network_egress_violations": 0,
+        "request_body_logged": False,
+        "response_body_logged": False,
+    }
+```
+
+这样可以在演示时通过环境变量模拟违规。
+
+---
+
+## Step 6：实现 zkVM 证明程序
+
+PoC 阶段推荐使用 RISC Zero 或 SP1。
+下面给出逻辑，不绑定具体版本。
+
+---
+
+### 6.1 zkVM Guest 程序逻辑
+
+zkVM Guest 是被证明执行正确性的程序。
+
+核心逻辑：
+
+```rust
+#![no_main]
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Clone)]
+struct AuditSummary {
+    session_id: String,
+    model_manifest_digest: String,
+    runtime_manifest_digest: String,
+    persistent_disk_writes: u64,
+    tmpfs_writes: u64,
+    network_egress_violations: u64,
+    request_body_logged: bool,
+    response_body_logged: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct PublicCommitment {
+    session_id: String,
+    model_manifest_digest: String,
+    runtime_manifest_digest: String,
+    zero_persistent_disk_write: bool,
+    zero_network_egress_violation: bool,
+    no_sensitive_logging: bool,
+}
+
+fn main() {
+    let audit: AuditSummary = read_private_input();
+
+    // 断言 1：没有持久化磁盘写入
+    assert_eq!(
+        audit.persistent_disk_writes, 0,
+        "Persistent disk write detected"
+    );
+
+    // 断言 2：没有非法网络出站
+    assert_eq!(
+        audit.network_egress_violations, 0,
+        "Network egress violation detected"
+    );
+
+    // 断言 3：没有记录请求体
+    assert!(!audit.request_body_logged);
+
+    // 断言 4：没有记录响应体
+    assert!(!audit.response_body_logged);
+
+    // 断言 5：模型摘要必须存在
+    assert!(audit.model_manifest_digest.starts_with("sha256:"));
+
+    // 断言 6：运行时摘要必须存在
+    assert!(audit.runtime_manifest_digest.starts_with("sha256:"));
+
+    let commitment = PublicCommitment {
+        session_id: audit.session_id.clone(),
+        model_manifest_digest: audit.model_manifest_digest.clone(),
+        runtime_manifest_digest: audit.runtime_manifest_digest.clone(),
+        zero_persistent_disk_write: true,
+        zero_network_egress_violation: true,
+        no_sensitive_logging: true,
+    };
+
+    commit_public_output(&commitment);
+}
+```
+
+实际接入 RISC Zero 或 SP1 时，需要替换：
+
+- `read_private_input`
+- `commit_public_output`
+- 序列化方式
+- 证明生成 API
+- 验证 API
+
+---
+
+### 6.2 PoC 证明对象
+
+zkVM 不证明：
+
+```text
+模型输出是否正确
+```
+
+也不证明：
+
+```text
+Transformer 矩阵乘法是否正确
+```
+
+只证明：
+
+```text
+如果输入审计摘要为 A，
+则 A 满足零留存策略，
+并产生公开承诺 B。
+```
+
+---
+
+## Step 7：实现证明服务
+
+证明服务负责：
+
+1. 接收审计摘要；
+2. 调用 zkVM Guest；
+3. 生成证明；
+4. 保存证明包；
+5. 提供查询接口。
+
+### 接口设计
+
+```http
+POST /zro/proof
+Content-Type: application/json
+
+{
+  "audit_summary": { ... }
+}
+```
+
+返回：
+
+```json
+{
+  "proof_id": "proof-xxx",
+  "status": "ready",
+  "proof_uri": "/zro/attestation/proof-xxx"
+}
+```
+
+查询：
+
+```http
+GET /zro/attestation/proof-xxx
+```
+
+返回完整证明包。
+
+---
+
+## Step 8：实现本地验证代理
+
+### `zro-proxy` 职责
+
+```text
+Client -> zro-proxy -> Inference Service
+```
+
+`zro-proxy` 必须做以下校验：
+
+1. 响应状态码是否为 200；
+2. 是否包含必要 Header；
+3. 模型摘要是否与本地信任清单一致；
+4. 运行时摘要是否与本地信任清单一致；
+5. 证明包是否存在；
+6. 证明是否有效；
+7. 审计摘要是否满足策略；
+8. 若不满足，则阻断。
+
+---
+
+### 简化流程
+
+```python
+def verify_response(headers, body, trusted_manifests):
+    required_headers = [
+        "X-Zro-Session-Id",
+        "X-Zro-Model-Manifest-Digest",
+        "X-Zro-Runtime-Manifest-Digest",
+        "X-Zro-Audit-Digest",
+        "X-Zro-Proof-Id",
+        "X-Zro-Proof-Uri",
+        "X-Zro-Proof-System",
+        "X-Zro-Proof-Status",
+    ]
+
+    for header in required_headers:
+        if header not in headers:
+            raise VerificationError(f"Missing header: {header}")
+
+    model_digest = headers["X-Zro-Model-Manifest-Digest"]
+    runtime_digest = headers["X-Zro-Runtime-Manifest-Digest"]
+
+    if model_digest != trusted_manifests["model_manifest_digest"]:
+        raise VerificationError("Model manifest digest mismatch")
+
+    if runtime_digest != trusted_manifests["runtime_manifest_digest"]:
+        raise VerificationError("Runtime manifest digest mismatch")
+
+    proof_status = headers["X-Zro-Proof-Status"]
+
+    if proof_status == "pending":
+        raise VerificationError("Proof pending: fail closed before releasing sensitive output")
+    if proof_status != "ready":
+        raise VerificationError("Invalid proof status")
+
+    verification = verify_receipt(
+        proof=proof_bytes,
+        expected_image_id=trusted_manifests["proof_image_id"],
+        expected_nonce=headers["X-Zro-Nonce"],
+        expected_request_commitment=headers["X-Zro-Request-Commitment"],
+        expected_policy_version=trusted_manifests["policy_version"],
+    )
+    if not verification.valid:
+        raise VerificationError("Cryptographic proof verification failed")
+    return True
+```
+
+---
+
+### 推荐策略
+
+PoC 阶段建议：
+
+```text
++-----------+----------------------------------+
+| 证明状态  | 代理行为                         |
++-----------+----------------------------------+
+| `ready`   | 立即验证证明                     |
++-----------+----------------------------------+
+| `pending` | 拒绝敏感请求；仅允许事后审计流程 |
++-----------+----------------------------------+
+| `failed`  | 阻断                             |
++-----------+----------------------------------+
+| 缺失      | 阻断                             |
++-----------+----------------------------------+
+```
+
+如果为了演示强安全模式，可以配置：
+
+```env
+ZRO_PROXY_REQUIRE_PROOF=ready
+```
+
+即必须证明就绪才放行。
+
+---
+
+# 9. PoC 验收标准
+
+PoC 是否成功，应使用以下验收标准判断。
+
+---
+
+## 9.1 基础链路验收
+
+```text
++------+----------------------------------------+----------+
+| 编号 | 测试项                                 | 预期结果 |
++------+----------------------------------------+----------+
+| A1   | 客户端请求经过 `zro-proxy`             | 成功转发 |
++------+----------------------------------------+----------+
+| A2   | 推理服务返回响应                       | 成功返回 |
++------+----------------------------------------+----------+
+| A3   | 响应包含 `X-Zro-Session-Id`            | 通过     |
++------+----------------------------------------+----------+
+| A4   | 响应包含 `X-Zro-Model-Manifest-Digest` | 通过     |
++------+----------------------------------------+----------+
+| A5   | 响应包含 `X-Zro-Proof-Id`              | 通过     |
++------+----------------------------------------+----------+
+| A6   | 客户端能读取证明包                     | 通过     |
++------+----------------------------------------+----------+
+```
+
+---
+
+## 9.2 模型完整性验收
+
+```text
++------+--------------------------+----------+
+| 编号 | 测试项                   | 预期结果 |
++------+--------------------------+----------+
+| M1   | 正常模型文件生成摘要     | 成功     |
++------+--------------------------+----------+
+| M2   | 模型文件未变化时摘要一致 | 通过     |
++------+--------------------------+----------+
+| M3   | 修改模型文件任意字节     | 摘要变化 |
++------+--------------------------+----------+
+| M4   | 客户端发现摘要不一致     | 阻断     |
++------+--------------------------+----------+
+| M5   | 删除模型清单             | 验证失败 |
++------+--------------------------+----------+
+| M6   | 替换模型清单             | 验证失败 |
++------+--------------------------+----------+
+```
+
+---
+
+## 9.3 只读运行时验收
+
+```text
++------+----------------------------+--------------------+
+| 编号 | 测试项                     | 预期结果           |
++------+----------------------------+--------------------+
+| R1   | 容器以 `--read-only` 启动  | 成功               |
++------+----------------------------+--------------------+
+| R2   | 写入根目录                 | 失败               |
++------+----------------------------+--------------------+
+| R3   | 写入 `/tmp`                | 成功，但位于 tmpfs |
++------+----------------------------+--------------------+
+| R4   | 容器停止后 `/tmp` 数据消失 | 通过               |
++------+----------------------------+--------------------+
+| R5   | 请求体未写入容器日志       | 通过               |
++------+----------------------------+--------------------+
+| R6   | 响应体未写入容器日志       | 通过               |
++------+----------------------------+--------------------+
+```
+
+---
+
+## 9.4 零留存证明验收
+
+```text
++------+---------------------------------+--------------------+
+| 编号 | 测试项                          | 预期结果           |
++------+---------------------------------+--------------------+
+| Z1   | 正常审计摘要生成证明            | 成功               |
++------+---------------------------------+--------------------+
+| Z2   | `persistent_disk_writes = 0`    | 证明通过           |
++------+---------------------------------+--------------------+
+| Z3   | `persistent_disk_writes = 1`    | 证明失败或验证失败 |
++------+---------------------------------+--------------------+
+| Z4   | `network_egress_violations = 1` | 证明失败或验证失败 |
++------+---------------------------------+--------------------+
+| Z5   | `request_body_logged = true`    | 证明失败或验证失败 |
++------+---------------------------------+--------------------+
+| Z6   | `response_body_logged = true`   | 证明失败或验证失败 |
++------+---------------------------------+--------------------+
+| Z7   | 篡改证明包                      | 验证失败           |
++------+---------------------------------+--------------------+
+| Z8   | 替换审计摘要                    | 验证失败           |
++------+---------------------------------+--------------------+
+```
+
+---
+
+## 9.5 客户端阻断验收
+
+```text
++------+----------------+--------------------+
+| 编号 | 测试项         | 预期结果           |
++------+----------------+--------------------+
+| C1   | 模型摘要不一致 | 阻断               |
++------+----------------+--------------------+
+| C2   | Header 缺失    | 阻断               |
++------+----------------+--------------------+
+| C3   | Proof 缺失     | 阻断               |
++------+----------------+--------------------+
+| C4   | Proof 验证失败 | 阻断               |
++------+----------------+--------------------+
+| C5   | 审计摘要违规   | 阻断               |
++------+----------------+--------------------+
+| C6   | 正常情况       | 放行并输出验证日志 |
++------+----------------+--------------------+
+```
+
+---
+
+# 10. PoC 演示脚本
+
+以下是一个可以直接对管理层或客户演示的脚本。
+
+---
+
+## 演示一：正常请求
+
+```bash
+curl -s -i http://127.0.0.1:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "qwen2.5-coder-poc",
+    "messages": [{"role": "user", "content": "hello zro"}]
+  }'
+```
+
+预期输出包含：
+
+```http
+HTTP/1.1 200 OK
+X-Zro-Session-Id: ...
+X-Zro-Model-Manifest-Digest: sha256:...
+X-Zro-Runtime-Manifest-Digest: sha256:...
+X-Zro-Proof-Status: ready
+```
+
+`zro-proxy` 输出：
+
+```text
+[Zro-Proxy] Model manifest digest: OK
+[Zro-Proxy] Runtime manifest digest: OK
+[Zro-Proxy] Attestation proof: OK
+[Zro-Proxy] Zero persistent disk write: OK
+[Zro-Proxy] Zero network egress violation: OK
+[Zro-Proxy] Verification passed
+```
+
+---
+
+## 演示二：篡改模型文件
+
+```bash
+echo "malicious" >> models/qwen2.5-coder-poc/config.json
+```
+
+重新请求：
+
+```bash
+curl -s -i http://127.0.0.1:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "qwen2.5-coder-poc",
+    "messages": [{"role": "user", "content": "hello zro"}]
+  }'
+```
+
+预期：
+
+```text
+[Zro-Proxy] ERROR: Model manifest digest mismatch
+[Zro-Proxy] Blocking request
+```
+
+---
+
+## 演示三：尝试写入只读容器
+
+```bash
+docker exec -it zro-attest-poc /bin/sh -c "touch /should_fail.txt"
+```
+
+预期：
+
+```text
+Read-only file system
+```
+
+---
+
+## 演示四：模拟磁盘写入违规
+
+```bash
+export ZRO_POC_FORCE_DISK_WRITE=1
+```
+
+重新请求。
+
+预期：
+
+```text
+[Zro-Proxy] ERROR: Attestation shows persistent disk write
+[Zro-Proxy] Blocking request
+```
+
+---
+
+## 演示五：模拟网络外发违规
+
+```bash
+export ZRO_POC_FORCE_NETWORK_EGRESS_VIOLATION=1
+```
+
+重新请求。
+
+预期：
+
+```text
+[Zro-Proxy] ERROR: Attestation shows network egress violation
+[Zro-Proxy] Blocking request
+```
+
+---
+
+# 11. PoC 阶段的安全边界声明
+
+这段建议直接放进演示材料中，以避免客户误解。
+
+---
+
+## 11.1 PoC 安全声明
+
+> 本 PoC 用于验证 Zro 可验证零留存架构的技术链路。
+> 它能够证明模型摘要、运行时策略、审计摘要与密码学证明之间可以形成端到端闭环。
+>
+> 但本 PoC 阶段未接入生产级硬件信任根（Hardware Root of Trust）、远程证明（Remote Attestation）与完整 eBPF 内核监控。
+> 因此，PoC 不声称能够完全防御拥有宿主操作系统或容器运行时最高权限的内部恶意攻击者。
+>
+> 生产版本将通过可信执行环境（TEE）、审计输入保护、镜像签名、模型签名、网络出站白名单与客户端验证器签名进一步增强信任边界。
+
+---
+
+# 12. 从 PoC 到生产版本的升级路线
+
+## 12.1 Phase 1：PoC 当前阶段
+
+目标：
+
+- 验证模型清单；
+- 验证只读容器；
+- 验证审计摘要；
+- 验证 zkVM 证明；
+- 验证客户端阻断。
+
+不包含：
+
+- 真实 eBPF；
+- 真实 TEE；
+- 高并发；
+- 多节点；
+- 生产密钥管理。
+
+---
+
+## 12.2 Phase 2：增强审计可信度
+
+目标：
+
+- 使用 eBPF 或 auditd 采集真实系统调用；
+- 区分持久化磁盘写入与 tmpfs 写入；
+- 监控出站网络连接；
+- 监控敏感文件访问；
+- 监控日志文件写入。
+
+关键技术：
+
+- eBPF；
+- bpftrace；
+- fanotify；
+- auditd；
+- Linux LSM（Linux Security Modules）。
+
+---
+
+## 12.3 Phase 3：引入硬件信任根
+
+目标：
+
+- 将审计采集器放入可信执行环境；
+- 将证明签名密钥放入可信执行环境；
+- 提供远程证明；
+- 客户端验证远程证明报告。
+
+可选技术：
+
+- AWS Nitro Enclaves；
+- Intel TDX；
+- AMD SEV-SNP；
+- Azure Confidential Computing；
+- Google Confidential VMs；
+- Confidential Containers（Confidential Containers, CoCo）。
+
+---
+
+## 12.4 Phase 4：接入真实推理引擎
+
+目标：
+
+- 接入 SGLang 或 vLLM；
+- 禁用请求体日志；
+- 禁用响应体日志；
+- 禁用非必要缓存；
+- 配置租户隔离；
+- 配置 KV Cache 生命周期；
+- 配置显存清洗。
+
+重点配置：
+
+```text
++-----------------------+--------------------------+
+| 配置项                | 目标                     |
++-----------------------+--------------------------+
+| Request Body Logging  | 关闭                     |
++-----------------------+--------------------------+
+| Response Body Logging | 关闭                     |
++-----------------------+--------------------------+
+| Access Log            | 仅记录元数据             |
++-----------------------+--------------------------+
+| Error Log             | 脱敏                     |
++-----------------------+--------------------------+
+| KV Cache              | 会话结束释放             |
++-----------------------+--------------------------+
+| Prefix Caching        | 按租户隔离或禁用高敏模式 |
++-----------------------+--------------------------+
+| CPU Offload           | 高敏模式下禁用           |
++-----------------------+--------------------------+
+| Swap                  | 禁用                     |
++-----------------------+--------------------------+
+| tmpfs                 | 限制大小                 |
++-----------------------+--------------------------+
+| GPU                   | 高敏客户独占             |
++-----------------------+--------------------------+
+```
+
+---
+
+## 12.5 Phase 5：增加供应链安全
+
+目标：
+
+- 模型签名；
+- 镜像签名；
+- 依赖锁文件；
+- 软件物料清单（SBOM，Software Bill of Materials）；
+- 可重现构建（Reproducible Builds）；
+- 公开透明日志（Transparency Log）。
+
+可选工具：
+
+- Sigstore；
+- cosign；
+- in-toto；
+- SLSA（Supply-chain Levels for Software Artifacts）；
+- SPDX；
+- CycloneDX。
+
+---
+
+# 13. PoC 开发计划
+
+以下为单人开发建议。
+
+---
+
+## 13.1 一周版 PoC
+
+目标：完成最小演示闭环。
+
+```text
++-------+----------------------------------------+
+| 天数  | 任务                                   |
++-------+----------------------------------------+
+| Day 1 | 初始化仓库，定义协议，完成模型清单脚本 |
++-------+----------------------------------------+
+| Day 2 | 完成运行时清单与 Mock 推理服务         |
++-------+----------------------------------------+
+| Day 3 | 完成只读 Docker 环境                   |
++-------+----------------------------------------+
+| Day 4 | 完成本地代理与 Header 校验             |
++-------+----------------------------------------+
+| Day 5 | 完成模拟审计摘要与阻断演示             |
++-------+----------------------------------------+
+| Day 6 | 接入 zkVM 最小证明                     |
++-------+----------------------------------------+
+| Day 7 | 端到端演示、录屏、文档                 |
++-------+----------------------------------------+
+```
+
+一周版可以不接真实推理引擎，也不接真实 eBPF。
+
+---
+
+## 13.2 两周版 PoC
+
+目标：加入真实证明与更完整测试。
+
+```text
++----------------+-------------------------------------+
+| 阶段           | 任务                                |
++----------------+-------------------------------------+
+| Week 1         | 完成一周版                          |
++----------------+-------------------------------------+
+| Week 2 Day 1-2 | 选定 RISC Zero 或 SP1，跑通官方示例 |
++----------------+-------------------------------------+
+| Week 2 Day 3-4 | 将审计摘要接入 zkVM                 |
++----------------+-------------------------------------+
+| Week 2 Day 5   | 实现证明包接口                      |
++----------------+-------------------------------------+
+| Week 2 Day 6   | 实现证明验证                        |
++----------------+-------------------------------------+
+| Week 2 Day 7   | 完成异常测试与演示脚本              |
++----------------+-------------------------------------+
+```
+
+---
+
+## 13.3 四周版 PoC
+
+目标：接近真实业务演示。
+
+```text
++--------+----------------------------------------+
+| 阶段   | 任务                                   |
++--------+----------------------------------------+
+| Week 1 | Mock 链路闭环                          |
++--------+----------------------------------------+
+| Week 2 | zkVM 证明闭环                          |
++--------+----------------------------------------+
+| Week 3 | 接入小模型推理服务                     |
++--------+----------------------------------------+
+| Week 4 | 加入简单审计采集、只读容器、端到端验收 |
++--------+----------------------------------------+
+```
+
+四周版仍然不建议一开始就做真实 TEE 与完整 eBPF。
+
+---
+
+# 14. PoC 风险与缓解措施
+
+## 14.1 技术风险
+
+```text
++-----------------------------+------------------+--------------------------------------+
+| 风险                        | 影响             | 缓解措施                             |
++-----------------------------+------------------+--------------------------------------+
+| zkVM 工具链版本变化快       | 代码可能需要迁移 | 锁定版本，记录工具链哈希             |
++-----------------------------+------------------+--------------------------------------+
+| Docker 只读导致应用无法启动 | 服务失败         | 使用 tmpfs 挂载必要目录              |
++-----------------------------+------------------+--------------------------------------+
+| 模型文件过大                | 哈希耗时长       | PoC 使用小模型或模拟模型文件         |
++-----------------------------+------------------+--------------------------------------+
+| 证明生成慢                  | 演示不流畅       | 异步证明，预生成演示证明             |
++-----------------------------+------------------+--------------------------------------+
+| 审计日志不准确              | 证明可信度下降   | PoC 明确标注模拟审计，生产接真实监控 |
++-----------------------------+------------------+--------------------------------------+
+| 客户端代理处理流式响应复杂  | 开发延期         | 第一阶段先支持非流式 JSON            |
++-----------------------------+------------------+--------------------------------------+
+```
+
+---
+
+## 14.2 安全风险
+
+```text
++--------------------------+----------------+----------------------------------+
+| 风险                     | 影响           | 缓解措施                         |
++--------------------------+----------------+----------------------------------+
+| PoC 被误读为生产安全能力 | 客户预期错位   | 文档明确信任边界                 |
++--------------------------+----------------+----------------------------------+
+| 模拟审计被质疑不真实     | 演示可信度下降 | 明确说明 PoC 与生产差异          |
++--------------------------+----------------+----------------------------------+
+| 验证器私钥/公钥管理混乱  | 证明可伪造     | PoC 使用固定测试密钥，生产接 KMS |
++--------------------------+----------------+----------------------------------+
+| 模型来源不可信           | 模型摘要无意义 | 记录来源、版本、上游链接、哈希   |
++--------------------------+----------------+----------------------------------+
+| 本地代理本身被篡改       | 客户端失去信任 | 提供开源代码与二进制哈希         |
++--------------------------+----------------+----------------------------------+
+```
+
+---
+
+# 15. 需要重点核对的最新技术与版本清单
+
+由于外部技术栈更新较快，建议在正式对外发布前人工核对以下项目。
+
+---
+
+## 15.1 推理框架核查清单
+
+```text
++-----------+-------------------------------------------------------------+
+| 项目      | 核查内容                                                    |
++-----------+-------------------------------------------------------------+
+| SGLang    | 当前稳定版本、日志配置、Radix Cache 配置、缓存隔离策略      |
++-----------+-------------------------------------------------------------+
+| vLLM      | 当前稳定版本、日志配置、KV Cache 管理、是否支持禁用请求日志 |
++-----------+-------------------------------------------------------------+
+| LiteLLM   | 当前稳定版本、请求/响应日志策略、代理转发头配置             |
++-----------+-------------------------------------------------------------+
+| Ollama    | 若使用，需核查模型存储路径与日志行为                        |
++-----------+-------------------------------------------------------------+
+| llama.cpp | 若使用，需确认服务接口与模型加载方式                        |
++-----------+-------------------------------------------------------------+
+```
+
+---
+
+## 15.2 zkVM 核查清单
+
+```text
++--------------+------------------------------------------------------------+
+| 项目         | 核查内容                                                   |
++--------------+------------------------------------------------------------+
+| RISC Zero    | 当前 stable 版本、Guest 程序模板、Verifier API、Proof 格式 |
++--------------+------------------------------------------------------------+
+| SP1          | 当前 stable 版本、Prover/Verifier API、证明大小、验证性能  |
++--------------+------------------------------------------------------------+
+| 证明序列化   | 是否使用 bincode、JSON、protobuf                           |
++--------------+------------------------------------------------------------+
+| 验证器语言   | Rust、Go、Python 绑定是否成熟                              |
++--------------+------------------------------------------------------------+
+| 证明大小     | 是否适合放入 Header 或独立接口                             |
++--------------+------------------------------------------------------------+
+| 证明生成时间 | 是否满足异步证明要求                                       |
++--------------+------------------------------------------------------------+
+```
+
+---
+
+## 15.3 机密计算核查清单
+
+```text
++------------------------------+-----------------------------------------+
+| 项目                         | 核查内容                                |
++------------------------------+-----------------------------------------+
+| AWS Nitro Enclaves           | 支持的实例类型、Nitro CLI、远程证明方式 |
++------------------------------+-----------------------------------------+
+| Intel TDX                    | 云厂商支持情况、内核版本要求            |
++------------------------------+-----------------------------------------+
+| AMD SEV-SNP                  | 云厂商支持情况、Guest Attestation 流程  |
++------------------------------+-----------------------------------------+
+| Azure Confidential Computing | 支持的 VM 类型与证明服务                |
++------------------------------+-----------------------------------------+
+| Google Confidential VMs      | 支持的 CPU 平台与证明方式               |
++------------------------------+-----------------------------------------+
+| Confidential Containers      | 是否适合未来生产架构                    |
++------------------------------+-----------------------------------------+
+```
+
+---
+
+## 15.4 供应链安全核查清单
+
+```text
++-----------------------+-------------------------------+
+| 项目                  | 核查内容                      |
++-----------------------+-------------------------------+
+| Hugging Face 模型仓库 | 模型版本、Commit ID、文件哈希 |
++-----------------------+-------------------------------+
+| SafeTensors           | 是否启用安全反序列化          |
++-----------------------+-------------------------------+
+| Sigstore / cosign     | 是否用于模型或镜像签名        |
++-----------------------+-------------------------------+
+| SBOM                  | 是否生成 SPDX 或 CycloneDX    |
++-----------------------+-------------------------------+
+| SLSA                  | 是否可引入构建来源证明        |
++-----------------------+-------------------------------+
+| Docker Image Digest   | 是否固定镜像摘要              |
++-----------------------+-------------------------------+
+```
+
+---
+
+# 16. PoC 最终交付物清单
+
+PoC 完成后建议交付以下材料。
+
+---
+
+## 16.1 代码交付物
+
+```text
++-----------------------+------------------------+
+| 交付物                | 说明                   |
++-----------------------+------------------------+
+| `zro-attest-poc` 仓库 | 完整可运行代码         |
++-----------------------+------------------------+
+| 模型清单生成脚本      | 生成模型摘要与默克尔根 |
++-----------------------+------------------------+
+| 运行时清单生成脚本    | 生成运行时策略摘要     |
++-----------------------+------------------------+
+| Mock 推理服务         | 提供响应头与审计摘要   |
++-----------------------+------------------------+
+| 证明服务              | 调用 zkVM 生成证明     |
++-----------------------+------------------------+
+| 本地验证代理          | 校验响应头与证明       |
++-----------------------+------------------------+
+| Dockerfile            | 只读容器运行           |
++-----------------------+------------------------+
+| 测试脚本              | 自动化验收测试         |
++-----------------------+------------------------+
+| 演示脚本              | 一键 Demo              |
++-----------------------+------------------------+
+```
+
+---
+
+## 16.2 文档交付物
+
+```text
++--------------+--------------------+
+| 交付物       | 说明               |
++--------------+--------------------+
+| PoC 技术文档 | 本文档             |
++--------------+--------------------+
+| 信任模型说明 | PoC 与生产信任边界 |
++--------------+--------------------+
+| 演示脚本     | 面向管理层与客户   |
++--------------+--------------------+
+| 验收报告     | 测试结果           |
++--------------+--------------------+
+| 风险说明     | 不能证明什么       |
++--------------+--------------------+
+| 生产升级路线 | Phase 2～5         |
++--------------+--------------------+
+| 版本核查清单 | 上线前人工复核     |
++--------------+--------------------+
+```
+
+---
+
+## 16.3 演示交付物
+
+```text
++------------------+-------------------------+
+| 交付物           | 说明                    |
++------------------+-------------------------+
+| 正常请求演示     | 证明链路通过            |
++------------------+-------------------------+
+| 模型篡改演示     | 客户端阻断              |
++------------------+-------------------------+
+| 只读容器演示     | 无法写入根文件系统      |
++------------------+-------------------------+
+| 磁盘写入违规演示 | 证明失败或代理阻断      |
++------------------+-------------------------+
+| 网络外发违规演示 | 证明失败或代理阻断      |
++------------------+-------------------------+
+| 证明包展示       | 展示 Attestation Bundle |
++------------------+-------------------------+
+```
+
+---
+
+# 17. 对客户的 PoC 话术建议
+
+在客户沟通中，建议这样说：
+
+> 本次 PoC 的目标不是声称 Zro 已经实现了完美无缺的安全系统，而是证明 Zro 可以把“零留存”从法律承诺升级为可验证的技术承诺。
+>
+> 在 PoC 中，我们验证了模型权重摘要、只读运行时、审计摘要、密码学证明和客户端验证之间的完整链路。
+>
+> 生产版本将进一步引入硬件信任根、远程证明、真实内核级审计与供应链签名，从而把信任边界从“服务提供方自律”转变为“客户可技术校验”。
+
+这段话比“我们绝对安全”更容易获得安全团队信任。
+
+---
+
+# 18. 最终结论
+
+## 18.1 PoC 是否值得做？
+
+**值得，而且非常适合单人先做。**
+
+原因：
+
+1. 不依赖昂贵 GPU；
+2. 不依赖 H100 机密计算；
+3. 不需要一开始就做真实 TEE；
+4. 不需要一开始就做完整 eBPF；
+5. 可以用 Mock 服务验证核心架构；
+6. 可以在 1～2 周内做出可演示闭环；
+7. 对管理层和客户都具有很强的说服力。
+
+---
+
+## 18.2 PoC 的核心成功标准
+
+PoC 成功的标志不是“证明绝对安全”，而是能够现场演示：
+
+```text
+当模型文件被篡改时，客户端可以发现；
+当运行环境尝试持久化写入时，证明会失败；
+当审计摘要显示非法网络外发时，客户端会阻断；
+当所有策略满足时，客户端可以密码学校验通过。
+```
+
+这就是 Zro 从“声明式隐私”走向“可验证隐私（Verifiable Privacy）”的第一步。
+
+---
+
+## 18.3 推荐启动顺序
+
+建议你按以下顺序启动：
+
+1. **第一周**：完成 Mock Inference + Model Manifest + Runtime Manifest + Proxy Header 校验。
+2. **第二周**：接入 RISC Zero 或 SP1，完成 Audit Summary 证明。
+3. **第三周**：接入只读 Docker 与小模型推理服务。
+4. **第四周**：完成异常测试、演示脚本、验收报告。
+
+这个路径最适合单人 PoC，也能最快形成内部汇报材料。
+
+
+---
+
+# 19. 复核修订记录与证据边界
+
+本节记录本次基于官方文档和社区资料完成的修订，避免把演示结果误写成生产安全结论。
+
+## 19.1 已落实的强制修正
+
+```text
++--------------------------+----------------------------------------------+
+| 问题                     | 修正                                         |
++--------------------------+----------------------------------------------+
+| zkVM 输入可由服务伪造    | 明确证明只覆盖“受信任摘要 -> 策略断言”     |
++--------------------------+----------------------------------------------+
+| pending 仍放行敏感请求   | 强安全模式改为 fail closed，pending 拒绝放行 |
++--------------------------+----------------------------------------------+
+| tmpfs 被当作绝对不落盘   | 增加 swap、休眠、崩溃转储和日志检查          |
++--------------------------+----------------------------------------------+
+| 清单摘要与模型根混用     | 分为 model_manifest_digest 和 artifact_root  |
++--------------------------+----------------------------------------------+
+| 验证函数只检查状态字符串 | 标记必须调用真实 zkVM verifier               |
++--------------------------+----------------------------------------------+
+| 只检查权重文件           | 增加分词器、模板、适配器和实际加载绑定要求   |
++--------------------------+----------------------------------------------+
+| GPU 缓存语义过于笼统     | 要求分别验证 prefix、媒体预处理和 KV cache   |
++--------------------------+----------------------------------------------+
+```
+
+## 19.2 外部证据
+
+1. Docker 官方 tmpfs 文档说明，tmpfs 数据可能被写入 swap 文件，因此 tmpfs 不能单独证明零落盘：
+   https://docs.docker.com/engine/storage/tmpfs/
+
+2. RISC Zero 官方文档说明，receipt 证明的是指定 Image ID 程序产生了 journal；开发模式生成的 fake receipt 不包含真实证明：
+   https://dev.risczero.com/api/zkvm/receipts
+   https://dev.risczero.com/api/generating-proofs/dev-mode
+
+3. vLLM 官方安全文档说明，prefix cache 可能产生跨租户 timing side-channel，并建议使用不可预测的 cache_salt；社区 issue 还显示媒体预处理缓存需要单独关闭：
+   https://docs.vllm.ai/en/stable/usage/security/
+   https://github.com/vllm-project/vllm/issues/24432
+
+4. NVIDIA Trusted Computing 文档提供 GPU 机密计算、证明和版本兼容矩阵；MPS 是多进程共享运行服务，不能作为宿主管理员防护边界：
+   https://docs.nvidia.com/nvtrust/index.html
+   https://docs.nvidia.com/deploy/mps/index.html
+
+5. Apple Private Cloud Compute 的公开设计要求包括无状态计算、无特权运行时访问、可验证透明度和短生命周期推理软件，说明生产设计需要多层约束，不是单独加入一个 zkVM：
+   https://security.apple.com/blog/expanding-pcc/
+
+## 19.3 当前版本候选，仅用于锁版本前复核
+
+```text
++-----------+---------+--------------+----------------------------------------------------+
+| 项目      | 版本    | 发布日期 UTC | 发布记录                                           |
++-----------+---------+--------------+----------------------------------------------------+
+| RISC Zero | v3.0.6  | 2026-07-17   | github.com/risc0/risc0/releases/tag/v3.0.6         |
++-----------+---------+--------------+----------------------------------------------------+
+| SP1       | v6.8.1  | 2026-09-24   | github.com/succinctlabs/sp1/releases/tag/v6.8.1    |
++-----------+---------+--------------+----------------------------------------------------+
+| vLLM      | v0.31.0 | 2026-10-05   | github.com/vllm-project/vllm/releases/tag/v0.31.0  |
++-----------+---------+--------------+----------------------------------------------------+
+| SGLang    | v0.5.21 | 2026-10-02   | github.com/sgl-project/sglang/releases/tag/v0.5.21 |
++-----------+---------+--------------+----------------------------------------------------+
+```
+
+版本号不能直接写入安全保证。实际实现必须锁定版本、记录 commit、运行官方 verifier，并把结果写入验收报告。
+
+## 19.4 POC 完成后可以证明什么
+
+```text
+[客户端信任清单]
+          |
+          v
+[模型/运行时摘要一致] -----> [固定版本 verifier 验证成功]
+          |                              |
+          v                              v
+[受控容器策略测试通过] -----> [审计摘要满足策略]
+```
+
+POC 可以有说服力地证明：
+
+- 模型清单、运行时清单和响应之间可以做一致性校验。
+- 在指定 Docker 主机、指定容器参数和指定测试输入下，根文件系统写入会失败，tmpfs 文件会随容器删除。
+- 对受信任采集器提交的审计摘要，zkVM 程序能可靠拒绝写盘、非法外发和敏感日志标志。
+- 客户端能在证明缺失、摘要不一致、nonce 不匹配或 verifier 失败时拒绝放行。
+- 篡改固定测试模型、清单或证明包会触发失败。
+
+POC 不能证明：
+
+- 恶意宿主机、Root 管理员或被攻陷的采集器无法伪造审计输入。
+- 真实云环境中所有交换空间、崩溃转储、日志、缓存、GPU 显存和备份都没有残留。
+- 上游模型没有后门，或模型输出安全、正确、符合价值观。
+- 真实推理引擎已经完成模型加载绑定和所有缓存清理。
+- 客户端本身没有记录请求，或客户端设备没有被攻陷。
+- 机密计算硬件、驱动、固件和远程证明服务没有漏洞。
+
+## 19.5 说服力判断
+
+结论：POC 足以说服工程团队和安全团队“这条验证链路值得继续投入”，不足以说服审慎客户“服务已经实现生产级零留存”。
+
+```text
+说服力层级
+
+演示通过五个固定场景
+        |
+        v
+证明协议和失败闭环可实现       -> 工程可行性：强
+        |
+        v
+受控容器中的行为测试           -> 配置有效性：中
+        |
+        v
+TEE/远程证明/真实内核采集       -> 生产信任：当前不足
+        |
+        v
+独立审计、红队和长期运行证据     -> 客户采购级信任：尚未达到
+```
+
+对外话术应使用“验证链路 PoC”“受控环境下的策略证明”和“明确的信任边界”，不能使用“已证明零留存”“无法被 Root 绕过”或“生产级机密推理”。
+
+## 19.6 完成定义
+
+本 PRD 只有在以下条件全部满足时，才可以把 POC 标记为完成：
+
+1. 真实 verifier 验证 receipt、Image ID、nonce、请求承诺、策略版本和有效期。
+2. pending、fake receipt、重放证明、摘要替换和模型替换全部被拒绝。
+3. 审计采集器至少有一个独立于 Mock 服务的受控证据来源，并明确记录剩余假设。
+4. Linux/WSL2 主机的 swap、休眠、崩溃转储、容器日志、框架缓存和可写挂载均有测试结果。
+5. 非流式请求先完成验证再向调用方交付；流式模式单独标记为尚未达到同等保证。
+6. 验收报告逐条区分“测试观察到的事实”和“依赖信任假设的推断”。
