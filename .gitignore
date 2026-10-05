@@ -12,3 +12,5 @@ htmlcov/
 dist/
 build/
 *.egg-info/
+target/
+proof_service/artifacts/

@@ -37,3 +37,19 @@ The current `poc-mock` status is intentionally diagnostic, not a cryptographic p
 The `Dockerfile` runs as a non-root user with a read-only root filesystem when started with `--read-only` and a writable `/tmp` `tmpfs` mount. The environment variables `ZRO_POC_FORCE_DISK_WRITE=1`, `ZRO_POC_FORCE_EGRESS_VIOLATION=1`, `ZRO_POC_FORCE_REQUEST_LOG=1`, and `ZRO_POC_FORCE_RESPONSE_LOG=1` inject deterministic audit violations for demonstrations.
 
 Container verification requires a running Docker Linux engine. The current code has not claimed a container result when that daemon is unavailable.
+## SP1 Proof Backend
+
+The repository now contains a real SP1 v6.8.1 guest and host under `proof_service/`.
+
+```text
+AuditInput -> SP1 guest policy assertions -> PublicCommitment -> SP1 proof -> verifier
+```
+
+The guest proves policy satisfaction for the supplied audit input. It does not prove that the audit collector observed reality. Run the backend in WSL2 after installing `sp1up`:
+
+```text
+cargo +succinct check --locked --manifest-path proof_service/Cargo.toml
+cargo +succinct run --release --manifest-path proof_service/Cargo.toml -p proof-host
+```
+
+The current host uses a fixed sample input and verifies locally. It is not yet connected to the Python HTTP service.

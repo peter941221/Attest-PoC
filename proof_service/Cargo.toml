@@ -1,0 +1,17 @@
+[workspace]
+members = ["proof-types", "proof-program", "proof-host"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1.0.204", features = ["derive"] }
+sp1-build = "=6.8.1"
+sp1-sdk = "=6.8.1"
+sp1-zkvm = "=6.8.1"
+tokio = { version = "1.42.0", features = ["macros", "rt-multi-thread"] }
+proof-types = { path = "proof-types" }

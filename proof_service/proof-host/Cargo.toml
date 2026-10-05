@@ -1,0 +1,13 @@
+[package]
+name = "proof-host"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+proof-types.workspace = true
+sp1-sdk.workspace = true
+tokio.workspace = true
+
+[build-dependencies]
+sp1-build.workspace = true

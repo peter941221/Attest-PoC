@@ -1,0 +1,9 @@
+[package]
+name = "proof-program"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+proof-types.workspace = true
+sp1-zkvm.workspace = true

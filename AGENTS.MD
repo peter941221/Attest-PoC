@@ -11,6 +11,8 @@ The prototype does not prove that audit input is truthful and is not production-
 - `python -m unittest discover -s tests -v`
 - `uvicorn inference_service.app:app --host 127.0.0.1 --port 8000`
 - `docker build -t zro-attest-poc:0.2.0 .`
+- WSL2: `cargo +succinct check --locked --manifest-path proof_service/Cargo.toml`
+- WSL2: `cargo +succinct run --release --manifest-path proof_service/Cargo.toml -p proof-host`
 
 ## Project Structure
 - `zro_attest/`: deterministic hashing and protocol primitives.
@@ -19,17 +21,20 @@ The prototype does not prove that audit input is truthful and is not production-
 - `proxy/`: fail-closed client verification.
 - `tests/`: focused behavior tests.
 - `docs/001-PRD.txt`: product and security boundary specification.
+- `proof_service/`: SP1 v6.8.1 guest, host prover/verifier, and shared proof types.
 
 ## Coding Conventions & Review Expectations
 Use Python 3.11+ standard-library code for the first milestone. Keep protocol fields explicit and deterministic. Security checks fail closed and have negative tests. Never treat `pending` or `mock` as verified. `mock` only means diagnostic consistency checks are available.
 
 ## Git, Branching & PR Norms
-The current workspace is not initialized as a Git repository. When Git is introduced, use focused branches and imperative commit subjects.
+This is an independent Git repository with a private GitHub origin. Use focused changes and imperative commit subjects. Exclude Rust target directories and proof artifacts from commits.
 
 ## Environment, Secrets & Deployment
-The current milestone uses FastAPI, Uvicorn, and HTTPX for local HTTP tests; Docker is required for container verification, but the Docker daemon must be running. No external services or secrets are required. Future Docker, proof-system, and inference-engine integrations must record pinned versions and runtime assumptions.
+The current milestone uses FastAPI, Uvicorn, HTTPX, and SP1 v6.8.1. SP1 proving is Linux-native in this setup and must run in WSL2 with the `succinct` toolchain; Docker is required for container verification, but the Docker daemon must be running. No external services or secrets are required. Future Docker, proof-system, and inference-engine integrations must record pinned versions and runtime assumptions.
 
 ## Known Pitfalls / Gotchas
 - A proof over an audit summary proves the summary satisfies policy; it does not prove the collector observed reality.
 - `pending`, missing, or malformed proof metadata must block sensitive responses.
 - `tmpfs` is temporary memory storage, not by itself proof that data never reaches swap, crash dumps, logs, or backups.
+- SP1 requires the Succinct Rust toolchain; Windows-native cargo cannot compile `sp1-jit` because it uses Unix file descriptors and shared memory.
+- SP1 `execute()` reports guest assertion failures through `ExecutionReport.exit_code`; check for a non-zero exit code instead of assuming the future resolves to `Err`. Only exit code 0 is an accepted policy execution.
