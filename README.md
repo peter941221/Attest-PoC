@@ -44,7 +44,7 @@ ZRO_COLLECTOR_SOCKET -> UnixCollectorProvider -> CoverageEnvelope v2
 
 `post-audit` returns a diagnostic response first and never emits `verified`. It is a measurement mode, not a strict zero-retention guarantee.
 
-Build the Linux-side observer on the controlled Ubuntu host with `bash observer_collector/build.sh`. The script requires BTF, `bpftool`, `clang`, libelf development files, and the configured Rust toolchain. The current WSL2 environment intentionally reports `BLOCKED` for unavailable kernel tooling and must not be used as production eBPF evidence.
+Build the Linux-side observer on the controlled Ubuntu host with `bash observer_collector/build.sh`. The script requires BTF, a runnable `bpftool`, `clang`, libbpf/libelf development files, and the configured Rust toolchain. The current WSL2 environment now builds the CO-RE object and Rust loader, but the real attach returns `EPERM`; WSL2 must not be used as production eBPF evidence.
 
 Create and verify a signed offline release manifest with `scripts/gen_release_manifest.py` and `scripts/verify_release_manifest.py`. Include the collector, SP1 guest/host, offline verifier, dependency lockfiles, reproducible build instructions, coverage declaration, and known limitations.
 ## Phase 1 HTTP Concepts

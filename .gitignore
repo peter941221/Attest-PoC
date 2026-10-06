@@ -13,4 +13,6 @@ dist/
 build/
 *.egg-info/
 target/
+observer_collector/bpf/vmlinux.h
+observer_collector/bpf/*.bpf.o
 proof_service/artifacts/

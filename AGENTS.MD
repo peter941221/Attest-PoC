@@ -16,7 +16,7 @@ The prototype does not prove that audit input is truthful and is not production-
 - WSL2 shared-type tests: `cargo +stable test --locked --manifest-path proof_service/Cargo.toml -p proof-types`
 - WSL2 formatting: `cargo +stable fmt --manifest-path proof_service/Cargo.toml --all`
 - SP1 prove: pipe versioned `AuditInput` JSON to `proof-host`; verify: append `--verify` and pipe the bundle JSON.
-- Strict HTTP additionally requires SGLang, real manifests and a configured independent audit provider. No complete Linux provider is shipped yet; strict startup must remain blocked rather than substitute audit defaults.
+- Strict HTTP additionally requires SGLang, real manifests and a configured independent audit provider. The Linux provider now has a real libbpf-rs implementation, but strict startup must remain blocked until a production Linux host passes attach, event, fault-matrix and performance gates.
 - Set `ZRO_MODE=diagnostic` explicitly for legacy mock HTTP demos. They return `diagnostic`, not `verified`.
 - Proxy app: `uvicorn proxy.app:app --host 127.0.0.1 --port 8100`; it verifies the upstream bundle before releasing the response.
 
@@ -111,6 +111,8 @@ The current milestone uses FastAPI, Uvicorn, HTTPX, and SP1 v6.8.1. SP1 proving 
 - Strict authorization requires `observer-envelope-v2`, `event_source=ebpf-co-re`, complete request/response binding, zero dropped or overflow events, and `ZRO_TRUSTED_COLLECTOR_DIGEST` matching the envelope.
 - `post-audit` may return before observation completes, but the service and proxy must label it diagnostic and must never emit `X-Zro-Verification: verified`.
 - The Python RPC session keeps `begin`, `heartbeat`, and `end` on one Unix socket connection. A disconnected session is discarded by `CollectorRpcBackend`.
-- `observer_collector/build.sh` requires readable BTF, `bpftool`, `clang`, libelf development headers, and Linux capabilities. WSL2 currently fails the real libbpf build because `libelf.h`/`libelf.pc` and kernel observer tooling are unavailable.
-- `observer_collector/src/main.rs` is fail-closed control-plane code until the real libbpf event loader is built and kernel-attached; never describe its probe output as production observation evidence.
+- `observer_collector/build.sh` requires readable BTF, a runnable `bpftool`, `clang`, libbpf/libelf development headers, and Linux capabilities. It discovers versioned Ubuntu kernel tools when `/usr/sbin/bpftool` is only a wrapper.
+- `observer_collector/src/main.rs` now loads and attaches the eBPF object, consumes ring-buffer events, tracks owned PID trees, checks kernel loss counters, and emits v2 envelopes. WSL2 can compile it but the real attach currently returns `EPERM`; never describe WSL2 probe or build output as production observation evidence.
+- The Python Unix provider sends an initial heartbeat and periodic heartbeats during inference. A request longer than five seconds must not be treated as covered if the heartbeat loop fails.
+- The systemd unit uses `LimitMEMLOCK=64M` while retaining only `CAP_BPF` and `CAP_PERFMON`; production hosts must validate that the bounded memlock limit is sufficient before considering any extra capability.
 - `scripts/gen_release_manifest.py` and `scripts/verify_release_manifest.py` provide Ed25519-signed offline artifact verification. Include collector, proof host/guest, verifier, lockfiles, build instructions, and limitations in customer releases.

@@ -307,6 +307,33 @@ class ObservationTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_unix_collector_provider_refreshes_heartbeat_during_long_completion(self):
+        if sys.platform != "linux":
+            self.skipTest("Unix socket collector integration is Linux-only")
+
+        async def run():
+            with tempfile.TemporaryDirectory() as directory:
+                socket_path = str(Path(directory) / "collector.sock")
+                backend = CollectorRpcBackend()
+                stop = asyncio.Event()
+                server_task = asyncio.create_task(serve_collector_socket(socket_path, backend, stop))
+                for _ in range(100):
+                    if Path(socket_path).exists():
+                        break
+                    await asyncio.sleep(0.01)
+                provider = UnixCollectorProvider(socket_path, timeout_seconds=0.5)
+
+                async def slow_completion():
+                    await asyncio.sleep(0.7)
+                    return BODY
+
+                observed = await provider.observe(slow_completion, "request")
+                self.assertGreaterEqual(observed.coverage.heartbeat_count, 2)
+                stop.set()
+                await server_task
+
+        asyncio.run(run())
+
     def test_release_manifest_signature_is_offline_verifiable(self):
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption, PublicFormat

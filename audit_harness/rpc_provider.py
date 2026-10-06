@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import uuid
 from typing import Any, Awaitable, Callable
@@ -33,12 +34,28 @@ class UnixCollectorProvider:
             raise ObservationError("Collector RPC rejected request")
         return response
 
+    async def _heartbeat_loop(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, errors: list[BaseException]) -> None:
+        interval = max(0.25, min(1.0, self.timeout_seconds / 2))
+        try:
+            while True:
+                await asyncio.sleep(interval)
+                await self._request(reader, writer, {"operation": "heartbeat"})
+        except asyncio.CancelledError:
+            raise
+        except BaseException as error:
+            errors.append(error)
+
     @staticmethod
     def _counters(coverage: CoverageEnvelope) -> dict[str, Any]:
         counts = dict(coverage.event_counts)
-        disk = counts.get("file_write", 0) + counts.get("file_open_write_intent", 0)
+        disk = (
+            counts.get("file_write", 0)
+            + counts.get("file_open_write_intent", 0)
+            + counts.get("file_rename", 0)
+            + counts.get("file_unlink", 0)
+        )
         external = counts.get("external_connect", 0)
-        network = sum(value for key, value in counts.items() if key.endswith("connect"))
+        network = counts.get("network_connect", 0)
         return {
             "persistent_disk_writes": disk,
             "network_egress_total": network,
@@ -50,16 +67,28 @@ class UnixCollectorProvider:
 
     async def observe(self, completion: Callable[[], Awaitable[dict[str, Any]]], request_digest: str) -> ObservedCompletion:
         reader, writer = await self._connect()
+        heartbeat_task: asyncio.Task[None] | None = None
         try:
             request_id = uuid.uuid4().hex
             await self._request(reader, writer, {"operation": "begin", "request_id": request_id, "request_digest": request_digest, "root_pid": os.getpid()})
-            await self._request(reader, writer, {"operation": "heartbeat", "monotonic_time": 0.1})
+            await self._request(reader, writer, {"operation": "heartbeat"})
+            heartbeat_errors: list[BaseException] = []
+            heartbeat_task = asyncio.create_task(self._heartbeat_loop(reader, writer, heartbeat_errors))
             body = await completion()
+            heartbeat_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await heartbeat_task
+            if heartbeat_errors:
+                raise ObservationError("Collector heartbeat failed") from heartbeat_errors[0]
             response_digest = response_commitment(body)
-            result = await self._request(reader, writer, {"operation": "end", "response_digest": response_digest, "monotonic_time": 0.2})
+            result = await self._request(reader, writer, {"operation": "end", "response_digest": response_digest})
             coverage = CoverageEnvelope.from_dict(result["coverage"])
             return ObservedCompletion(body, request_digest, response_digest, "linux-request-v1", not coverage.dropped_reasons, 0, self._counters(coverage), coverage)
         finally:
+            if heartbeat_task is not None and not heartbeat_task.done():
+                heartbeat_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await heartbeat_task
             writer.close()
             await writer.wait_closed()
 

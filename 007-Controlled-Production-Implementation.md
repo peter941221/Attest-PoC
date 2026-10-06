@@ -47,7 +47,8 @@ Client
 5. 事件源必须声明 `ebpf-co-re`。
 6. 事件没有丢失、重放、间隙、溢出或心跳超时。
 7. collector binary digest（采集器二进制摘要）必须等于客户信任清单中的摘要。
-8. SP1 证明和客户端验证完成后才释放响应。
+8. Unix socket 的 `SO_PEERCRED` 必须证明 `root_pid` 就是实际 RPC 对端进程；请求体不能自行声明另一个 PID。
+9. SP1 证明和客户端验证完成后才释放响应。
 
 任何一步失败都是 `OBSERVATION_UNKNOWN` 或对应的基础设施错误，不会补零，也不会降级到 strace（系统调用诊断工具）。
 
@@ -144,7 +145,9 @@ eBPF CO-RE（Compile Once - Run Everywhere，一次编译、按目标内核 BTF 
 
 源码不读取请求正文、响应正文或任意 syscall payload。当前事件结构记录时间、PID、父 PID、事件类型和数值元数据；它不宣称已经覆盖 GPU VRAM、swap、crash dump、备份或恶意 root。
 
-用户态加载和事件消费仍然需要 Linux 主机的 libbpf、libelf、BTF、clang 和内核权限。`observer_collector/build.sh` 是受控构建入口：缺少工具或不可读 BTF 时以 `BLOCKED` 退出。
+用户态加载和事件消费现在由 Rust `libbpf-rs` loader 实现：启动时加载对象、attach（挂载）所有程序、消费 ring buffer（内核到用户态的有界事件队列），并读取内核侧丢失计数。请求边界由 collector 建立，Python 服务只通过 Unix socket RPC 调用它。`observer_collector/build.sh` 是受控构建入口：缺少工具或不可读 BTF 时以 `BLOCKED` 退出。
+
+真实 loader 的 fail-closed（失败即拒绝）路径包括：BPF object 缺失、BTF 缺失、任一程序 attach 失败、ring buffer 建立失败、事件 ABI 解码失败、未归属 PID、心跳超时、ring buffer 丢失、统计计数读取失败和请求连接中断。任何一种情况都不会生成可授权 strict 响应的 envelope。
 
 当前 WSL2 事实：
 
@@ -152,8 +155,9 @@ eBPF CO-RE（Compile Once - Run Everywhere，一次编译、按目标内核 BTF 
 - kernel `6.6.87.2-microsoft-standard-WSL2`。
 - BTF 文件存在。
 - tracefs 不可读。
-- `auditctl`、`bpftrace`、`bpftool` 不可用。
-- libbpf-rs feature build 还缺 `libelf.h` / `libelf.pc`。
+- `bpftool`、`libbpf-dev`、`libelf-dev` 和 `pkg-config` 已安装。
+- CO-RE 对象、Rust 默认 build 和 `--features ebpf` build 均已通过。
+- 真实 loader attach 返回 `EPERM`，原因是当前 WSL2 内核权限/资源限制；因此没有真实 ring-buffer 事件验收。
 
 所以 WSL2 只能作为开发验证环境，不能作为真实 eBPF 生产验收环境。
 
@@ -217,12 +221,15 @@ python scripts/verify_release_manifest.py \
 - Ed25519 发布清单可签名、验签和检测篡改。
 - eBPF C 源码和 Linux 构建脚本已纳入版本控制。
 - systemd 单元不授予 `CAP_SYS_ADMIN`，只声明 `CAP_BPF` 和 `CAP_PERFMON`。
+- Rust `libbpf-rs` loader 已实现对象加载、全程序 attach、ring-buffer 消费、PID tree 归属、BPF 丢失计数和 v2 envelope 输出。
+- 长请求由 Python provider 周期性发送 heartbeat；不会因为一次性 heartbeat 后推理超过 5 秒而误判超时。
+- systemd 设置 `LimitMEMLOCK=64M`，但仍不授予 `CAP_SYS_RESOURCE`；生产主机需在专用环境验证该限制足够。
 
 未完成：
 
-- 当前环境不能编译带 libbpf 的 Rust feature：缺 libelf 开发头文件。
-- 当前环境不能加载 eBPF 程序，也没有真实 ring buffer 事件验收。
-- Rust collector 的 socket control surface 在不满足内核条件时明确拒绝；它不是“可用但没有证据”的假 collector。
+- 当前 WSL2 能编译带 libbpf 的 Rust feature，但不能加载 eBPF 程序，也没有真实 ring buffer 事件验收。
+- Rust collector 在 WSL2 attach 失败时明确返回 `OBSERVER_UNAVAILABLE`；它不是“可用但没有证据”的假 collector。
+- 真实 Linux integration matrix（集成矩阵）仍需在 Ubuntu 24.04、kernel 6.6+、BTF 和最小 capabilities 的专用主机执行。
 - 客户生产验收仍需 Ubuntu 24.04、kernel 6.6+、BTF、libelf、clang、bpftool 和最小 capabilities 的专用主机。
 
 ## 7. 证据边界
