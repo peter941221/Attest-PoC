@@ -47,3 +47,8 @@ The current milestone uses FastAPI, Uvicorn, HTTPX, and SP1 v6.8.1. SP1 proving 
 - `audit_harness/collector.py` is intentionally outside `inference_service/`; it observes a probe in a temporary sandbox and emits external evidence.
 - The portable collector sees files created under `ZRO_AUDIT_SANDBOX`, explicit `zro-egress: N` markers, and sensitive-body markers. It does not claim kernel-level network or memory visibility.
 - `python scripts/run_demo.py` is the deterministic acceptance smoke test for the collector: only `safe` may pass.
+
+## Docker Runtime Check
+- `scripts/check_docker_runtime.py` is the canonical P7 check.
+- It must report a non-zero UID, failed `/app` write, and successful `/tmp` write.
+- Docker Desktop's Linux daemon must be running; a missing daemon is recorded as blocked, never as passed.

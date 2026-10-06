@@ -19,3 +19,7 @@
 ## 2026-10-06 - Independent audit harness
 
 Implemented `audit_harness/collector.py`, a separate best-effort observer that runs probes in a temporary sandbox and emits external evidence for disk writes, explicit egress markers, and sensitive logging markers. Added four-mode demo and focused tests. The result proves the POC can keep observer logic outside the inference service; it does not upgrade the observer into a kernel-level monitor.
+
+## 2026-10-06 - Docker runtime check
+
+Added `scripts/check_docker_runtime.py` for P7. The current machine has Docker CLI 29.5.2 but no reachable Docker Linux daemon, so the runtime check is blocked rather than reported as passed.

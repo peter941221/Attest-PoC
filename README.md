@@ -90,3 +90,13 @@ safe    | PASS
 ```
 
 This collector is intentionally best-effort. It demonstrates the trust boundary and produces external evidence for the PoC; it is not a kernel-level monitor and cannot prove that arbitrary network traffic, swap, crash dumps, GPU memory, or a malicious root administrator are absent. The next POC step is to feed this external observation into the SP1 `AuditInput` path and verify the Docker runtime with a real Linux engine.
+
+## Docker Runtime Check
+
+P7 is validated by `scripts/check_docker_runtime.py`. The check builds the image, starts it as the image's non-root user with a read-only root filesystem and a writable `/tmp` tmpfs, then requires root writes to fail while `/tmp` writes succeed.
+
+```text
+python scripts/check_docker_runtime.py
+```
+
+If Docker Desktop's Linux engine is unavailable, the command exits with `2` and reports `BLOCKED`; that is an environment prerequisite failure, not a passing runtime result.
