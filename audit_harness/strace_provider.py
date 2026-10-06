@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from audit_harness.provider import ObservedCompletion
+from audit_harness.provider import CoverageEnvelope, ObservedCompletion
 from zro_attest.canonical import response_commitment
 
 
@@ -142,13 +142,20 @@ class StraceMetadataProvider:
     ) -> ObservedCompletion:
         if not request_digest:
             raise StraceObservationError("request digest must not be empty")
+        started = time.monotonic()
         self._write_marker("begin", request_digest)
         self._read_delta()
         try:
             body = await completion()
         finally:
             self._write_marker("end", request_digest)
+        ended = time.monotonic()
         evidence = self._read_delta()
+        tracee_pids = tuple(
+            int(Path(filename).name.rsplit(".", 1)[1])
+            for filename in sorted(glob.glob(self.trace_glob))
+            if Path(filename).name.rsplit(".", 1)[-1].isdigit()
+        )
         counters = {
             "persistent_disk_writes": evidence.suspicious_file_opens,
             "network_egress_total": evidence.network_connections,
@@ -166,6 +173,17 @@ class StraceMetadataProvider:
             complete=complete,
             dropped_events=evidence.parse_errors,
             counters=counters,
+            coverage=CoverageEnvelope(
+                observer_version="observer-envelope-v1",
+                request_id=request_digest,
+                tracee_pid_set=tracee_pids,
+                monotonic_start=started,
+                monotonic_end=ended,
+                sequence_start=0,
+                sequence_end=len(evidence.events),
+                dropped_reasons=("request_scope_unproven",),
+                coverage_scope=("linux-request-v1",),
+            ),
         )
 
 

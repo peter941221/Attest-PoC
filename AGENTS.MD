@@ -71,6 +71,8 @@ The current milestone uses FastAPI, Uvicorn, HTTPX, and SP1 v6.8.1. SP1 proving 
 - `005-strace-probe-results.json` is the reproducible five-case matrix. Its PASS means expected diagnostic signals were detected, not that observation coverage is complete.
 - `audit_harness/strace_provider.py` must remain `complete=False` until request-scoped coverage, event-loss detection, and response binding are independently proven.
 - Clean parsing is not complete coverage. Timeouts, non-zero exits, parse errors, and trace truncation are evidence-quality failures for the safe probe.
+- `scripts/check_linux_event_sources.py` is read-only. Exit 2 means auditctl/bpftrace/tracefs capability is unavailable; it must not install tools, activate kernel rules, or change privileges.
+- Controlled `strace -ff` PID filenames provide ownership evidence for the launched process tree, not proof that every kernel event is visible.
 
 ## Final Acceptance
 - `scripts/run_acceptance.py` is the one-command P8 acceptance entrypoint.

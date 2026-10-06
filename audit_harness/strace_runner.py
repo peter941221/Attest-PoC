@@ -7,6 +7,7 @@ import subprocess
 import signal
 import sys
 import tempfile
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Sequence
@@ -29,6 +30,10 @@ class StraceRunObservation:
     response_body_logged: bool
     parse_errors: int
     trace_truncated: bool
+    tracee_pid_set: tuple[int, ...]
+    monotonic_start: float
+    monotonic_end: float
+    sequence_end: int
 
     def as_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -65,6 +70,7 @@ def run_strace_command(command: Sequence[str], *, timeout_seconds: float = 30.0)
         stderr_path = root / "stderr"
         stdout_stream = stdout_path.open("wb")
         stderr_stream = stderr_path.open("wb")
+        monotonic_start = time.monotonic()
         process = subprocess.Popen(
             [strace, "-ff", "-tt", "-T", "-qq", "-e", "trace=connect,bind,listen,accept,accept4,execve,clone,fork,vfork,openat,creat,unlink,unlinkat,rename,renameat,renameat2", "-o", str(prefix), *command],
             env=environment,
@@ -82,6 +88,7 @@ def run_strace_command(command: Sequence[str], *, timeout_seconds: float = 30.0)
         finally:
             stdout_stream.close()
             stderr_stream.close()
+        monotonic_end = time.monotonic()
         stdout = stdout_path.read_bytes()[: 1024 * 1024]
         stderr = stderr_path.read_bytes()[: 1024 * 1024]
         trace_paths = sorted(root.glob("trace.*"))
@@ -93,6 +100,11 @@ def run_strace_command(command: Sequence[str], *, timeout_seconds: float = 30.0)
             truncated=any(item.truncated for item in evidences),
         )
         trace_truncated = any(path.stat().st_size > trace_limit for path in trace_paths)
+        tracee_pid_set = tuple(
+            int(path.name.rsplit(".", 1)[1])
+            for path in trace_paths
+            if path.name.rsplit(".", 1)[-1].isdigit()
+        )
         return StraceRunObservation(
             command=tuple(command),
             exit_code=process.returncode,
@@ -107,4 +119,8 @@ def run_strace_command(command: Sequence[str], *, timeout_seconds: float = 30.0)
             response_body_logged=_contains(stdout, "response-body:") or _contains(stderr, "response-body:"),
             parse_errors=evidence.parse_errors,
             trace_truncated=evidence.truncated or trace_truncated,
+            tracee_pid_set=tracee_pid_set,
+            monotonic_start=monotonic_start,
+            monotonic_end=monotonic_end,
+            sequence_end=len(evidence.events),
         )

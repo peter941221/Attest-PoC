@@ -144,3 +144,14 @@ strace 是 syscall tracing（系统调用跟踪）工具，适合确认“某个
 4. 严格 service、SP1 guest 和 proxy verifier 对同一个 envelope 使用一致的版本化语义。
 
 在此之前，当前系统的“协议验证通过”仍只代表 supplied audit input（已提供审计输入）满足策略，不代表真实世界已被完整观察。
+
+9. Phase 1 实施状态
+
+已实现 `CoverageEnvelope`（覆盖封装）和严格校验：版本、request_id、tracee PID 集合、单调时间边界、事件序列、丢失原因和 coverage scope 都必须通过验证。
+旧的 `ObservedCompletion` 构造参数顺序保持兼容，但没有 envelope 的旧观察结果不能再进入 complete=true 授权路径。
+当前 strace provider 生成诊断 envelope，但明确携带 `request_scope_unproven`；受控 trace 存在时会记录实际 PID 集合，但仍保持 `complete=false`。
+
+10. Phase 2/3 实施状态
+
+受控 strace runner 现在从 `-ff` trace 文件名提取被跟踪 PID 集合，并记录单调时间起止和事件序列长度；这证明了“由本次 runner 启动的进程树”这一诊断边界，但尚未证明所有内核事件都可见。
+`audit_harness/event_source.py` 和 `scripts/check_linux_event_sources.py` 提供 Linux audit/eBPF（内核事件源）可用性探针。探针只读检查工具和 tracefs（内核跟踪文件系统），不激活规则、不修改权限；权限不足会返回 unavailable，不会抛出未分类异常；可用性通过不等于已经完成采集。

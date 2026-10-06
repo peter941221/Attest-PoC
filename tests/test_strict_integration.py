@@ -10,7 +10,7 @@ import httpx
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-from audit_harness.provider import ObservedCompletion
+from audit_harness.provider import CoverageEnvelope, ObservedCompletion
 from inference_service.app import create_app
 from proxy.app import create_proxy_app
 from zro_attest.canonical import response_commitment
@@ -36,7 +36,7 @@ class TestObserver:
                 "persistent_disk_writes": self.disk_writes, "network_egress_total": 1,
                 "network_egress_allowed": 1, "network_egress_violations": 0,
                 "request_body_logged": False, "response_body_logged": False,
-            })
+            }, CoverageEnvelope("observer-envelope-v1", "request-id", (100,), 1.0, 2.0, 0, 1, (), ("linux-request-v1",)))
         finally:
             self.active -= 1
 

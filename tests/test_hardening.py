@@ -13,7 +13,8 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from audit_harness.linux_feasibility import assess_linux_observation
-from audit_harness.provider import ObservedCompletion, ObservationError
+from audit_harness.event_source import EventSourceStatus
+from audit_harness.provider import CoverageEnvelope, ObservedCompletion, ObservationError
 from audit_harness.strace_provider import StraceMetadataProvider, parse_trace
 from audit_harness.strace_runner import run_strace_command
 from inference_service.app import create_app
@@ -117,7 +118,16 @@ class AuditV4Tests(unittest.TestCase):
 
 class ObservationTests(unittest.TestCase):
     def setUp(self):
-        self.observation = ObservedCompletion(BODY, "request", response_commitment(BODY), "linux-request-v1", True, 0, COUNTERS)
+        self.observation = ObservedCompletion(
+            BODY,
+            "request",
+            response_commitment(BODY),
+            "linux-request-v1",
+            True,
+            0,
+            COUNTERS,
+            CoverageEnvelope("observer-envelope-v1", "request-id", (100,), 1.0, 2.0, 0, 3, (), ("linux-request-v1",)),
+        )
 
     def test_complete_bound_observation_is_accepted(self):
         self.assertEqual(self.observation.require_complete("request"), COUNTERS)
@@ -177,6 +187,28 @@ class ObservationTests(unittest.TestCase):
             self.assertFalse(observation.complete)
             with self.assertRaises(ObservationError):
                 observation.require_complete("request")
+
+    def test_invalid_coverage_envelope_is_rejected(self):
+        changes = (
+            {"coverage": None},
+            {"coverage": replace(self.observation.coverage, tracee_pid_set=())},
+            {"coverage": replace(self.observation.coverage, monotonic_start="bad")},
+            {"coverage": replace(self.observation.coverage, sequence_end=0, sequence_start=1)},
+            {"coverage": replace(self.observation.coverage, dropped_reasons=("buffer_overflow",))},
+            {"coverage": replace(self.observation.coverage, coverage_scope=("portable-probe-v1",))},
+        )
+        for change in changes:
+            with self.subTest(change=change), self.assertRaises(ObservationError):
+                replace(self.observation, **change).require_complete("request")
+
+    def test_coverage_envelope_serializes_without_private_body(self):
+        value = self.observation.coverage.as_dict()
+        self.assertEqual(value["tracee_pid_set"], [100])
+        self.assertNotIn("body", value)
+
+    def test_event_source_status_is_explicit(self):
+        status = EventSourceStatus("linux-audit", False, False, "not installed")
+        self.assertEqual(status.as_dict()["permissioned"], False)
 
     def test_strace_provider_never_promotes_clean_metadata_to_complete(self):
         with tempfile.TemporaryDirectory() as directory:

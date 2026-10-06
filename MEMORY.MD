@@ -100,3 +100,13 @@ Added audit_harness/strace_provider.py to parse externally managed strace metada
 Fixed a fail-open risk where `allow_incomplete=False` could promote clean parsing into `complete=true`; the provider now always returns `complete=false` until a real coverage proof exists. Added Linux-only runner enforcement, process-group cleanup on timeout, bounded stdout/stderr and trace reads, lifecycle-line parsing, and safe-mode rejection for timeout, parse errors, non-zero exit, or trace truncation.
 
 The WSL2 five-case matrix is recorded in `005-strace-probe-results.json`: safe passed with zero observed violations; disk, external network, sensitive logging, and child process probes were each rejected with the expected signal. Windows ran the same suite with Linux-only probes skipped; WSL ran all 95 tests successfully. This is diagnostic evidence only and does not make the observer complete or production-grade.
+
+## 2026-10-06 - Phase 1 coverage envelope
+
+Added `CoverageEnvelope` to the observer contract. Strict authorization now requires the versioned envelope, non-empty positive tracee PID set, finite monotonic start/end boundary, ordered event sequence, empty dropped-reason list, and exact `linux-request-v1` scope. Missing or malformed envelope data fails closed; the existing positional `ObservedCompletion` constructor remains source-compatible, but legacy instances cannot pass strict completeness without the envelope.
+
+The strace provider emits a diagnostic envelope with `request_scope_unproven` and `complete=false`. When controlled trace files exist, the envelope records their actual PID set; this is process ownership evidence, not complete kernel observation.
+
+## 2026-10-06 - Controlled PID ownership and event-source probe
+
+Extended the controlled strace runner to record the PID set represented by `-ff` trace files, monotonic start/end, and parsed event sequence length. Added a read-only Linux event-source probe for auditctl and bpftrace/tracefs; it never activates kernel rules or changes privileges. On 2026-10-06 both event sources were unavailable in WSL (`auditctl` absent; bpftrace or readable tracefs unavailable), so the probe returned structured status and exit 2. These are process-ownership and capability signals, not complete kernel observation evidence.
