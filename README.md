@@ -70,3 +70,23 @@ Run it with:
 ```text
 uvicorn proxy.app:app --host 127.0.0.1 --port 8100
 ```
+## Independent Audit Harness
+
+The repository now includes a separate observer under `audit_harness/`. It launches a probe in a temporary sandbox and records filesystem writes, explicit egress markers, and sensitive-body markers without importing the inference service's internal audit state.
+
+Run the deterministic demo:
+
+```text
+python scripts/run_demo.py
+```
+
+Expected result:
+
+```text
+safe    | PASS
+ disk   | REJECT
+ egress  | REJECT
+ logging | REJECT
+```
+
+This collector is intentionally best-effort. It demonstrates the trust boundary and produces external evidence for the PoC; it is not a kernel-level monitor and cannot prove that arbitrary network traffic, swap, crash dumps, GPU memory, or a malicious root administrator are absent. The next POC step is to feed this external observation into the SP1 `AuditInput` path and verify the Docker runtime with a real Linux engine.

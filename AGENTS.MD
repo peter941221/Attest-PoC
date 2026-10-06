@@ -42,3 +42,8 @@ The current milestone uses FastAPI, Uvicorn, HTTPX, and SP1 v6.8.1. SP1 proving 
 - SP1 requires the Succinct Rust toolchain; Windows-native cargo cannot compile `sp1-jit` because it uses Unix file descriptors and shared memory.
 - SP1 `execute()` reports guest assertion failures through `ExecutionReport.exit_code`; check for a non-zero exit code instead of assuming the future resolves to `Err`. Only exit code 0 is an accepted policy execution.
 - The Python service defaults to `poc-mock` for tests. `sp1` mode requires a Linux/WSL2 CLI command and returns HTTP 503 when proof generation is unavailable.
+
+## Independent Audit Harness
+- `audit_harness/collector.py` is intentionally outside `inference_service/`; it observes a probe in a temporary sandbox and emits external evidence.
+- The portable collector sees files created under `ZRO_AUDIT_SANDBOX`, explicit `zro-egress: N` markers, and sensitive-body markers. It does not claim kernel-level network or memory visibility.
+- `python scripts/run_demo.py` is the deterministic acceptance smoke test for the collector: only `safe` may pass.
