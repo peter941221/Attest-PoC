@@ -114,7 +114,7 @@ python scripts/run_sp1_external_demo.py disk
 
 The safe case must print `SP1_READY`. The disk, egress, and logging cases must print `SP1_REJECTED`. Without the command variable the script exits with `2`, because no proof backend is configured.
 
-The external-audit-to-SP1 bridge has a second fail-closed guard: if external evidence contains a policy violation but a misconfigured backend returns `ready`, the Python demo rejects that result instead of releasing it. A real SP1 CLI run is still required for the final acceptance evidence; the current WSL invocation exceeded 300 seconds.
+The external-audit-to-SP1 bridge has a second fail-closed guard: if external evidence contains a policy violation but a misconfigured backend returns `ready`, the Python demo rejects that result instead of releasing it. The final acceptance uses the already-built release SP1 host binary through WSL, so it avoids repeated Cargo startup and compilation.
 
 ## Final Acceptance Demo
 
@@ -141,3 +141,39 @@ ACCEPTANCE: PASS
 ```
 
 This result covers the Python tests, independent external audit matrix, real release SP1 safe/violation paths, and Docker non-root/read-only/tmpfs runtime checks. It is a controlled-environment PoC result, not a production zero-retention guarantee.
+
+## SGLang Inference Backend
+
+The inference service can now use a real SGLang OpenAI-compatible server while keeping the existing mock backend for fast tests.
+
+```text
+ZRO_INFERENCE_BACKEND=sglang
+ZRO_SGLANG_URL=http://127.0.0.1:30000
+ZRO_SGLANG_MODEL=your-served-model-name
+ZRO_SGLANG_TIMEOUT_SECONDS=120
+uvicorn inference_service.app:app --host 127.0.0.1 --port 8000
+```
+
+The gateway sends the request to SGLang first, receives the complete non-streaming JSON response, then attaches the attestation bundle to that exact response. The proxy releases the response only after the configured proof verifier succeeds.
+
+For the first zero-retention experiment, keep SGLang conservative: use `stream=false`, disable prefix/Radix cache, do not enable LMCache or other external KV cache, avoid session-shared caches, and do not log request or response bodies. These settings reduce reuse and persistence paths; they do not prove that GPU memory or every driver-level buffer has been erased.
+
+```text
+Client
+  |
+  v
+Python attestation gateway
+  |
+  +--> SGLang /v1/chat/completions
+  +--> external audit evidence
+  +--> SP1 proof bundle
+  |
+  v
+fail-closed proxy releases the real SGLang response
+```
+
+SGLang references:
+
+- OpenAI-compatible API and quickstart: https://github.com/sgl-project/sglang/blob/main/docs/docs/get-started/quickstart.mdx
+- Server arguments, including `--disable-radix-cache`: https://sglang.org/zh/advanced_features/server_arguments
+- Session radix cache behavior: https://github.com/sgl-project/sglang/blob/main/docs/docs/advanced_features/session_radix_cache.mdx

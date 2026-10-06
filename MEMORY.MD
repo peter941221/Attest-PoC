@@ -45,3 +45,11 @@ Observed result: `ACCEPTANCE: PASS`.
 Evidence: 33 Python tests passed; the external audit matrix classified safe as PASS and disk/egress/logging as REJECT; the real release SP1 host produced `SP1_READY` for safe evidence and `SP1_REJECTED` for all three violation classes; Docker runtime reported UID 100, failed root filesystem write, and successful `/tmp` tmpfs write.
 
 The prior 300-second timeout applied to invoking `cargo run` through the bridge. The final acceptance uses the already-built release host binary directly through WSL, avoiding repeated Cargo startup and compilation.
+
+## 2026-10-06 - SGLang adapter
+
+Added `inference_service/sglang_client.py` and an SGLang-selectable path in `inference_service/app.py`. The gateway now calls a non-streaming SGLang OpenAI-compatible endpoint, carries the real response body through the attestation exchange, and leaves the fail-closed proxy unchanged. Added two ASGI integration tests; total suite is now 35 tests.
+
+## 2026-10-06 - SGLang integration validation
+
+The SGLang-selectable gateway path now preserves the real upstream chat-completion JSON and attaches the existing attestation bundle to that response. The ASGI integration suite passed 35 tests in total. This validates the adapter contract without claiming that a real GPU-backed SGLang server was available in the current test environment.

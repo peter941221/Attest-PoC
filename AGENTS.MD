@@ -68,3 +68,9 @@ The current milestone uses FastAPI, Uvicorn, HTTPX, and SP1 v6.8.1. SP1 proving 
 - It derives the release SP1 host command on Windows through WSL when `ZRO_SP1_PROOF_COMMAND` is not set.
 - It treats missing binaries, unavailable Docker, test failures, SP1 false acceptance, and runtime errors as non-passing results.
 
+
+## SGLang Integration
+- Select with `ZRO_INFERENCE_BACKEND=sglang`; default remains `mock` so unit tests do not require a GPU or a running model server.
+- Configure `ZRO_SGLANG_URL`, `ZRO_SGLANG_MODEL`, and `ZRO_SGLANG_TIMEOUT_SECONDS`.
+- The gateway calls SGLang non-streaming, preserves the returned chat-completion JSON, and creates the attestation for that same request session.
+- Keep prefix/Radix cache, HiCache, LMCache, and request/response body logging disabled for the first retention experiment. These are operational assumptions, not cryptographic guarantees.

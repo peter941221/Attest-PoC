@@ -1635,3 +1635,24 @@ The P1-P8 acceptance flow is complete in the controlled local environment.
 ```
 
 The result is a controlled-environment PoC, not a production guarantee of zero retention against a malicious root administrator, compromised collector, swap, crash dumps, GPU memory, or hardware vulnerabilities.
+
+## SGLang 接入边界
+
+SGLang 只负责生成模型响应，SP1 只证明外部输入的策略摘要，Proxy 只负责验证后释放响应。三者不能混成一个进程，否则“服务自己报告自己安全”的问题仍然存在。
+
+```text
+SGLang response
+      |
+      v
+Python gateway creates AuditInput
+      |
+      v
+SP1 proves policy satisfaction
+      |
+      v
+Proxy verifies proof and releases response
+```
+
+第一阶段只支持非流式请求。原因是 fail-closed 的含义是“验证成功后才发送响应”；流式响应一旦发送 token，就无法在后续证明失败时撤回已经发给客户端的内容。
+
+接入 SGLang 还必须审计 prefix cache、KV cache、外部缓存、日志、CPU offload 和 GPU 显存生命周期。关闭缓存可以减少残留路径，但不能单独证明硬件或驱动层没有数据残留。
