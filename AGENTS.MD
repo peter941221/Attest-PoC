@@ -15,12 +15,13 @@ The prototype does not prove that audit input is truthful and is not production-
 - WSL2: `cargo +succinct run --locked --release --manifest-path proof_service/Cargo.toml -p proof-host`
 - SP1 prove: pipe versioned `AuditInput` JSON to `proof-host`; verify: append `--verify` and pipe the bundle JSON.
 - Real HTTP backend: set `ZRO_PROOF_BACKEND=sp1` and configure `ZRO_SP1_PROOF_COMMAND` as a JSON command array.
+- Proxy app: `uvicorn proxy.app:app --host 127.0.0.1 --port 8100`; it verifies the upstream bundle before releasing the response.
 
 ## Project Structure
 - `zro_attest/`: deterministic hashing and protocol primitives.
 - `scripts/`: manifest generation entrypoints.
 - `inference_service/`: mock response metadata.
-- `proxy/`: fail-closed client verification.
+- `proxy/`: fail-closed client verification and HTTP proxy app.
 - `tests/`: focused behavior tests.
 - `docs/001-PRD.txt`: product and security boundary specification.
 - `proof_service/`: SP1 v6.8.1 guest, host prover/verifier, and shared proof types.

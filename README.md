@@ -53,3 +53,20 @@ cargo +succinct run --release --manifest-path proof_service/Cargo.toml -p proof-
 ```
 
 The CLI accepts versioned `AuditInput` JSON and emits a v0.3.0 proof bundle. The Python service can select it with `ZRO_PROOF_BACKEND=sp1`; unit tests keep `poc-mock` as the default fast backend.
+## Fail-Closed HTTP Proxy
+
+The HTTP proxy is implemented in `proxy/app.py`. It forwards a non-streaming request, fetches the attestation bundle, verifies the mock or real SP1 evidence, and only then releases the upstream response body.
+
+```text
+Client -> proxy -> inference service
+             |
+             +--> fetch bundle
+             +--> verify proof and request binding
+             +--> release only after success
+```
+
+Run it with:
+
+```text
+uvicorn proxy.app:app --host 127.0.0.1 --port 8100
+```
