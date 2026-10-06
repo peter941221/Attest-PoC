@@ -23,3 +23,11 @@ Implemented `audit_harness/collector.py`, a separate best-effort observer that r
 ## 2026-10-06 - Docker runtime check
 
 Added `scripts/check_docker_runtime.py` for P7. The current machine has Docker CLI 29.5.2 but no reachable Docker Linux daemon, so the runtime check is blocked rather than reported as passed.
+
+## 2026-10-06 - External audit wired to SP1
+
+Added the external-audit-to-SP1 demo and integration tests. The bridge passes only the observation-derived policy fields into `build_sp1_exchange`; safe input is expected to produce a ready proof, while violations are expected to fail the guest/proof command.
+
+## 2026-10-06 - Real external-to-SP1 runtime result
+
+The external-audit bridge and its tests pass with a fake CLI. Two attempts to run the real WSL SP1 host command through the bridge exceeded the adapter's 300-second timeout, once with `--release` and once with the debug profile. This is recorded as an unresolved runtime-performance/environment blocker, not as a successful end-to-end result.

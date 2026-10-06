@@ -32,6 +32,9 @@ class ExternalAuditObservation:
     stdout_digest: str
     stderr_digest: str
 
+    def require_success(self) -> None:
+        if self.exit_code != 0:
+            raise RuntimeError(f"external audit probe exited with code {self.exit_code}")
     def as_audit_overrides(self) -> dict[str, object]:
         return {
             "persistent_disk_writes": self.persistent_disk_writes,

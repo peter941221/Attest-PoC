@@ -100,3 +100,18 @@ python scripts/check_docker_runtime.py
 ```
 
 If Docker Desktop's Linux engine is unavailable, the command exits with `2` and reports `BLOCKED`; that is an environment prerequisite failure, not a passing runtime result.
+
+## External Audit to SP1 Demo
+
+`scripts/run_sp1_external_demo.py` is the bridge between the independent observer and the real SP1 path. It collects an external observation, converts only the observed policy fields into `AuditInput`, and invokes the configured SP1 host CLI.
+
+Set `ZRO_SP1_PROOF_COMMAND` to a JSON string array for the Rust host command, then run:
+
+```text
+python scripts/run_sp1_external_demo.py safe
+python scripts/run_sp1_external_demo.py disk
+```
+
+The safe case must print `SP1_READY`. The disk, egress, and logging cases must print `SP1_REJECTED`. Without the command variable the script exits with `2`, because no proof backend is configured.
+
+The external-audit-to-SP1 bridge has a second fail-closed guard: if external evidence contains a policy violation but a misconfigured backend returns `ready`, the Python demo rejects that result instead of releasing it. A real SP1 CLI run is still required for the final acceptance evidence; the current WSL invocation exceeded 300 seconds.

@@ -52,3 +52,13 @@ The current milestone uses FastAPI, Uvicorn, HTTPX, and SP1 v6.8.1. SP1 proving 
 - `scripts/check_docker_runtime.py` is the canonical P7 check.
 - It must report a non-zero UID, failed `/app` write, and successful `/tmp` write.
 - Docker Desktop's Linux daemon must be running; a missing daemon is recorded as blocked, never as passed.
+
+## External Audit to SP1 Boundary
+- `scripts/run_sp1_external_demo.py` is the canonical bridge from external evidence to `AuditInput`.
+- The observer owns the evidence; the service only receives the selected policy fields as explicit overrides.
+- A safe observation must produce a ready SP1 bundle; an observed violation must cause the SP1 host path to reject it.
+
+## Runtime Blocker
+- The bridge is tested with a fake CLI and rejects backend false-positives for observed violations.
+- The real WSL SP1 host command timed out after 300 seconds in both debug and release invocation from the Python bridge.
+- Do not mark P8 complete until a real safe case returns `SP1_READY` within an agreed runtime budget and a real violation returns `SP1_REJECTED`.
