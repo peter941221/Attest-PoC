@@ -19,7 +19,7 @@ class CollectorEvent:
 class RequestCollector:
     """Bounded request-scoped event collector independent of the event source."""
 
-    def __init__(self, request_id: str, root_pid: int, *, capacity: int = 4096, heartbeat_timeout: float = 5.0, event_source: str = "test-event-source") -> None:
+    def __init__(self, request_id: str, root_pid: int, *, capacity: int = 4096, heartbeat_timeout: float = 5.0, event_source: str = "test-event-source", observer_version: str = "observer-envelope-v1", request_digest: str = "", collector_version: str = "test", kernel_release: str = "test", btf_fingerprint: str = "test", collector_binary_digest: str = "sha256:" + "0" * 64) -> None:
         if not request_id or root_pid <= 0 or capacity <= 0 or heartbeat_timeout <= 0:
             raise ValueError("invalid collector configuration")
         self.request_id = request_id
@@ -27,6 +27,12 @@ class RequestCollector:
         self.capacity = capacity
         self.heartbeat_timeout = heartbeat_timeout
         self.event_source = event_source
+        self.observer_version = observer_version
+        self.request_digest = request_digest
+        self.collector_version = collector_version
+        self.kernel_release = kernel_release
+        self.btf_fingerprint = btf_fingerprint
+        self.collector_binary_digest = collector_binary_digest
         self._started_at: float | None = None
         self._ended_at: float | None = None
         self._last_heartbeat: float | None = None
@@ -37,6 +43,7 @@ class RequestCollector:
         self._overflow_count = 0
         self._finalized = False
         self._heartbeat_count = 0
+        self._event_counts: dict[str, int] = {}
 
     def start(self, monotonic_time: float | None = None) -> None:
         if self._started_at is not None:
@@ -88,8 +95,9 @@ class RequestCollector:
             self._dropped_reasons.add("clock_regression")
         self._next_sequence += 1
         self._events += 1
+        self._event_counts[event.kind] = self._event_counts.get(event.kind, 0) + 1
 
-    def finalize(self, monotonic_time: float | None = None) -> CoverageEnvelope:
+    def finalize(self, monotonic_time: float | None = None, response_digest: str = "") -> CoverageEnvelope:
         if self._finalized:
             self._dropped_reasons.add("duplicate_end")
         timestamp = time.monotonic() if monotonic_time is None else monotonic_time
@@ -103,7 +111,7 @@ class RequestCollector:
         self._ended_at = timestamp
         self._finalized = True
         return CoverageEnvelope(
-            observer_version="observer-envelope-v1",
+            observer_version=self.observer_version,
             request_id=self.request_id,
             tracee_pid_set=tuple(sorted(self._pids)),
             monotonic_start=start,
@@ -115,4 +123,11 @@ class RequestCollector:
             event_source=self.event_source,
             heartbeat_count=self._heartbeat_count,
             overflow_count=self._overflow_count,
+            collector_version=self.collector_version,
+            kernel_release=self.kernel_release,
+            btf_fingerprint=self.btf_fingerprint,
+            request_digest=self.request_digest,
+            response_digest=response_digest,
+            event_counts=tuple(sorted(self._event_counts.items())),
+            collector_binary_digest=self.collector_binary_digest,
         )

@@ -120,3 +120,11 @@ Added `audit_harness/request_collector.py` with bounded request-scoped collectio
 Added bounded `JsonEventReader` as the adapter boundary for a future audit/eBPF bridge. It rejects oversized/malformed events, limits event count, and reports reader failures into the collector envelope. Added a seven-case collector fault matrix script covering safe, disk, network, logging, timeout, collector-stop, and replay semantics. Documented the customer trust model: cryptographic binding is independently verifiable, runtime coverage is evidence-based, and host/kernel/GPU/backup trust remains an explicit boundary.
 
 The fault matrix now runs directly from both Windows and WSL after adding repository-root import setup. Safe/disk/network/logging preserve clean coverage semantics; timeout, collector-stop, and replay produce explicit dropped reasons.
+
+## 2026-10-06 - Controlled production observer boundary
+
+Implemented the first controlled-production integration slice. The gateway now selects a Unix-socket collector provider from `ZRO_COLLECTOR_SOCKET`, uses one RPC connection for `begin -> heartbeat -> end`, and clears an active request when the connection closes. Strict mode requires a trusted Ed25519-release-listed collector digest and accepts only `observer-envelope-v2`; v1 and untrusted binary identities fail closed. `post-audit` remains diagnostic-only and is explicitly tested not to emit `verified`.
+
+Added `scripts/gen_release_manifest.py` and `scripts/verify_release_manifest.py` for signed offline artifact manifests. Added the Linux-side eBPF source coverage for process lifecycle, file write intent/write metadata, rename/unlink, and network syscall metadata, plus `observer_collector/build.sh` and a hardened systemd unit. The Rust socket control surface now handles multiple frames per connection, bounds frames, and returns structured `OBSERVER_UNAVAILABLE` / `OBSERVER_NOT_READY` responses instead of pretending to collect events.
+
+Verification on 2026-10-06: targeted Python tests pass. The real Rust `--features ebpf` build is blocked in the current WSL2 environment by missing `libelf.h`/`libelf.pc`; BTF exists but tracefs is unreadable and bpftool/auditctl/bpftrace are absent. This is an environment blocker, not a code-level authorization to claim eBPF coverage.

@@ -187,6 +187,45 @@ class StraceMetadataProvider:
             ),
         )
 
+    async def observe_completed(self, body: dict[str, Any], request_digest: str) -> ObservedCompletion:
+        started = time.monotonic()
+        evidence = self._read_delta()
+        ended = time.monotonic()
+        tracee_pids = tuple(
+            int(Path(filename).name.rsplit(".", 1)[1])
+            for filename in sorted(glob.glob(self.trace_glob))
+            if Path(filename).name.rsplit(".", 1)[-1].isdigit()
+        )
+        counters = {
+            "persistent_disk_writes": evidence.suspicious_file_opens,
+            "network_egress_total": evidence.network_connections,
+            "network_egress_allowed": evidence.network_connections - evidence.external_connections,
+            "network_egress_violations": evidence.external_connections,
+            "request_body_logged": False,
+            "response_body_logged": False,
+        }
+        return ObservedCompletion(
+            body=body,
+            request_commitment=request_digest,
+            response_commitment=response_commitment(body),
+            scope="linux-request-v1",
+            complete=False,
+            dropped_events=evidence.parse_errors,
+            counters=counters,
+            coverage=CoverageEnvelope(
+                observer_version="observer-envelope-v1",
+                request_id=request_digest,
+                tracee_pid_set=tracee_pids,
+                monotonic_start=started,
+                monotonic_end=ended,
+                sequence_start=0,
+                sequence_end=len(evidence.events),
+                dropped_reasons=("request_scope_unproven",),
+                coverage_scope=("linux-request-v1",),
+                event_source="strace-diagnostic",
+            ),
+        )
+
 
 async def observe_once(provider: StraceMetadataProvider, body: dict[str, Any], request_digest: str) -> ObservedCompletion:
     async def completion() -> dict[str, Any]:

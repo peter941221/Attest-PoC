@@ -85,7 +85,7 @@ def create_proxy_app(*, upstream_client: httpx.AsyncClient | None = None, upstre
                     proof_system = headers.get("x-zro-proof-system")
                     if selected_mode == "strict" and proof_system != "sp1":
                         raise VerificationError("Strict mode requires SP1")
-                    if selected_mode == "diagnostic" and proof_system != "poc-mock":
+                    if selected_mode in {"diagnostic", "post-audit"} and proof_system != "poc-mock":
                         raise VerificationError("Diagnostic mode requires mock evidence")
                     proof_id = headers.get("x-zro-proof-id", "")
                     if not proof_id or len(proof_id) > 134 or any(character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for character in proof_id) or headers.get("x-zro-proof-uri") != "/zro/attestation/" + proof_id:

@@ -1,0 +1,31 @@
+[Unit]
+Description=Zro Attest eBPF observer collector
+After=network.target
+
+[Service]
+Type=simple
+User=zro-collector
+Group=zro-collector
+ExecStart=/opt/zro-attest/bin/zro-observer-collector --socket /run/zro-attest/collector.sock
+Restart=on-failure
+RuntimeDirectory=zro-attest
+RuntimeDirectoryMode=0750
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/run/zro-attest
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON
+AmbientCapabilities=CAP_BPF CAP_PERFMON
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+RestrictNamespaces=true
+LockPersonality=true
+RestrictRealtime=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

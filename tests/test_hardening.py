@@ -17,6 +17,9 @@ from audit_harness.event_source import EventSourceStatus
 from audit_harness.event_reader import JsonEventReader
 from audit_harness.provider import CoverageEnvelope, ObservedCompletion, ObservationError
 from audit_harness.request_collector import CollectorEvent, RequestCollector
+from audit_harness.rpc import MAX_FRAME_BYTES, CollectorRpcBackend, CollectorRpcError, encode_frame, serve_collector_socket
+from audit_harness.rpc_provider import UnixCollectorProvider
+from zro_attest.release_manifest import build_release_manifest, sign_manifest, verify_manifest
 from audit_harness.strace_provider import StraceMetadataProvider, parse_trace
 from audit_harness.strace_runner import run_strace_command
 from inference_service.app import create_app
@@ -34,6 +37,10 @@ RUNTIME_DIGEST = "sha256:" + "b" * 64
 PAYLOAD = {"model": "zro-poc", "messages": [{"role": "user", "content": "hello"}], "stream": False}
 BODY = {"choices": [{"message": {"content": "hello"}}], "usage": {"score": 0.5}}
 COUNTERS = {"persistent_disk_writes": 0, "network_egress_total": 1, "network_egress_allowed": 1, "network_egress_violations": 0, "request_body_logged": False, "response_body_logged": False}
+
+
+async def _async_body(body):
+    return body
 
 
 def fake_bundle(value):
@@ -120,6 +127,7 @@ class AuditV4Tests(unittest.TestCase):
 
 class ObservationTests(unittest.TestCase):
     def setUp(self):
+        self.collector_digest = "sha256:" + "0" * 64
         self.observation = ObservedCompletion(
             BODY,
             "request",
@@ -128,26 +136,26 @@ class ObservationTests(unittest.TestCase):
             True,
             0,
             COUNTERS,
-            CoverageEnvelope("observer-envelope-v1", "request-id", (100,), 1.0, 2.0, 0, 3, (), ("linux-request-v1",), "test-event-source", 1, 0),
+            CoverageEnvelope("observer-envelope-v2", "request-id", (100,), 1.0, 2.0, 0, 3, (), ("linux-request-v1",), "ebpf-co-re", 1, 0, "test", "test", "test", "request", response_commitment(BODY), (("request_start", 1),), "sha256:" + "0" * 64),
         )
 
     def test_complete_bound_observation_is_accepted(self):
-        self.assertEqual(self.observation.require_complete("request"), COUNTERS)
+        self.assertEqual(self.observation.require_complete("request", expected_collector_digest=self.collector_digest), COUNTERS)
 
     def test_missing_or_dropped_observation_is_rejected(self):
         for changes in ({"complete": False}, {"complete": 1}, {"scope": "portable-probe-v1"}, {"dropped_events": 1}, {"dropped_events": False}):
             with self.subTest(changes=changes), self.assertRaises(ObservationError):
-                replace(self.observation, **changes).require_complete("request")
+                replace(self.observation, **changes).require_complete("request", expected_collector_digest=self.collector_digest)
 
     def test_request_and_response_binding_are_required(self):
         with self.assertRaises(ObservationError):
-            self.observation.require_complete("other-request")
+            self.observation.require_complete("other-request", expected_collector_digest=self.collector_digest)
         with self.assertRaises(ObservationError):
-            replace(self.observation, body={"changed": True}).require_complete("request")
+            replace(self.observation, body={"changed": True}).require_complete("request", expected_collector_digest=self.collector_digest)
 
     def test_missing_counter_is_not_zero(self):
         with self.assertRaises(ObservationError):
-            replace(self.observation, counters={}).require_complete("request")
+            replace(self.observation, counters={}).require_complete("request", expected_collector_digest=self.collector_digest)
 
     def test_feasibility_never_claims_complete_observation(self):
         report = assess_linux_observation()
@@ -188,7 +196,7 @@ class ObservationTests(unittest.TestCase):
             observation = asyncio.run(provider.observe(completion, "request"))
             self.assertFalse(observation.complete)
             with self.assertRaises(ObservationError):
-                observation.require_complete("request")
+                observation.require_complete("request", expected_collector_digest=self.collector_digest)
 
     def test_invalid_coverage_envelope_is_rejected(self):
         changes = (
@@ -201,7 +209,16 @@ class ObservationTests(unittest.TestCase):
         )
         for change in changes:
             with self.subTest(change=change), self.assertRaises(ObservationError):
-                replace(self.observation, **change).require_complete("request")
+                replace(self.observation, **change).require_complete("request", expected_collector_digest=self.collector_digest)
+
+    def test_v1_observer_envelope_cannot_authorize_strict_completion(self):
+        legacy = replace(self.observation, coverage=replace(self.observation.coverage, observer_version="observer-envelope-v1"))
+        with self.assertRaises(ObservationError):
+            legacy.require_complete("request", expected_collector_digest=self.collector_digest)
+
+    def test_untrusted_collector_binary_cannot_authorize_strict_completion(self):
+        with self.assertRaisesRegex(ObservationError, "trusted"):
+            self.observation.require_complete("request", expected_collector_digest="sha256:" + "f" * 64)
 
     def test_coverage_envelope_serializes_without_private_body(self):
         value = self.observation.coverage.as_dict()
@@ -250,6 +267,60 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(stats.malformed_lines, 1)
         self.assertIn("malformed_event", envelope.dropped_reasons)
 
+    def test_collector_rpc_backend_binds_v2_request_and_response(self):
+        backend = CollectorRpcBackend()
+        self.assertEqual(backend.handle({"operation": "begin", "request_id": "request", "request_digest": "request", "root_pid": 100, "monotonic_time": 1.0, "collector_version": "1", "kernel_release": "6.6", "btf_fingerprint": "btf", "collector_binary_digest": "sha256:" + "0" * 64}), {"ok": True})
+        backend.handle({"operation": "heartbeat", "monotonic_time": 1.1})
+        backend.handle({"operation": "event", "request_id": "request", "sequence": 0, "pid": 100, "kind": "request_start", "monotonic_time": 1.2})
+        result = backend.handle({"operation": "end", "response_digest": response_commitment(BODY), "monotonic_time": 1.3})
+        self.assertEqual(result["coverage"]["observer_version"], "observer-envelope-v2")
+        self.assertEqual(result["coverage"]["response_digest"], response_commitment(BODY))
+
+    def test_collector_rpc_rejects_oversized_frames_and_can_abort(self):
+        with self.assertRaisesRegex(CollectorRpcError, "capacity"):
+            encode_frame({"payload": "x" * MAX_FRAME_BYTES})
+        backend = CollectorRpcBackend()
+        backend.handle({"operation": "begin", "request_id": "request", "request_digest": "request", "root_pid": 100})
+        backend.abort()
+        self.assertEqual(backend.handle({"operation": "begin", "request_id": "request-2", "request_digest": "request-2", "root_pid": 100}), {"ok": True})
+
+    def test_unix_collector_provider_keeps_one_request_session_and_fails_closed_identity(self):
+        if sys.platform != "linux":
+            self.skipTest("Unix socket collector integration is Linux-only")
+        async def run():
+            with tempfile.TemporaryDirectory() as directory:
+                socket_path = str(Path(directory) / "collector.sock")
+                backend = CollectorRpcBackend()
+                stop = asyncio.Event()
+                server_task = asyncio.create_task(serve_collector_socket(socket_path, backend, stop))
+                for _ in range(100):
+                    if Path(socket_path).exists():
+                        break
+                    await asyncio.sleep(0.01)
+                provider = UnixCollectorProvider(socket_path)
+                observed = await provider.observe(lambda: _async_body(BODY), "request")
+                self.assertEqual(observed.coverage.observer_version, "observer-envelope-v2")
+                with self.assertRaises(ObservationError):
+                    observed.require_complete("request", expected_collector_digest="sha256:" + "0" * 64)
+                stop.set()
+                await server_task
+
+        asyncio.run(run())
+
+    def test_release_manifest_signature_is_offline_verifiable(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PrivateFormat, NoEncryption, PublicFormat
+        with tempfile.TemporaryDirectory() as directory:
+            artifact = Path(directory) / "collector"
+            artifact.write_bytes(b"collector")
+            manifest = build_release_manifest(source_revision="abc", files={"collector": artifact}, coverage_scope="linux-request-v1")
+            key = Ed25519PrivateKey.generate()
+            private = key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+            public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+            verify_manifest(manifest, sign_manifest(manifest, private), public)
+            with self.assertRaises(ValueError):
+                verify_manifest({**manifest, "source_revision": "tampered"}, sign_manifest(manifest, private), public)
+
     def test_strace_provider_never_promotes_clean_metadata_to_complete(self):
         with tempfile.TemporaryDirectory() as directory:
             provider = StraceMetadataProvider(str(Path(directory) / "trace.*"), allow_incomplete=False)
@@ -261,6 +332,16 @@ class ObservationTests(unittest.TestCase):
             self.assertFalse(observation.complete)
             with self.assertRaises(ObservationError):
                 observation.require_complete("request")
+
+    def test_post_audit_is_diagnostic_only(self):
+        app = create_app(mode="post-audit", inference_backend="mock")
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://service") as client:
+                return await client.post("/v1/chat/completions", json=PAYLOAD, headers={"X-Zro-Nonce": "55" * 32})
+        response = asyncio.run(run())
+        self.assertEqual(response.status_code, 200)
+        self.assertNotEqual(response.headers.get("x-zro-verification"), "verified")
+        self.assertEqual(response.headers["x-zro-proof-system"], "poc-mock")
 
     def test_strace_probe_observes_real_disk_and_child_events(self):
         if sys.platform != "linux" or shutil.which("strace") is None:

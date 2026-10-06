@@ -105,3 +105,12 @@ The current milestone uses FastAPI, Uvicorn, HTTPX, and SP1 v6.8.1. SP1 proving 
 - Windows WSL commands must invoke the Linux binary directly, not `bash -lc binary --verify`, where the extra argument becomes the shell name instead of a binary argument.
 - Linux feasibility is `OBSERVATION_UNKNOWN`: no observer tools are installed, tracefs is unreadable, host swap remains enabled and the existing model listener is `0.0.0.0`. No permissions or existing model process were changed.
 - Docker probe isolation is not GPU-service deployment evidence. `.dockerignore` restricts build context to runtime packages and excludes private root documents, Rust build output and proof reports.
+
+## Controlled Production Observer Implementation
+- `inference_service/app.py` selects `UnixCollectorProvider` only when `ZRO_COLLECTOR_SOCKET` is configured; an unavailable socket is an observation failure, never a zero-counter fallback.
+- Strict authorization requires `observer-envelope-v2`, `event_source=ebpf-co-re`, complete request/response binding, zero dropped or overflow events, and `ZRO_TRUSTED_COLLECTOR_DIGEST` matching the envelope.
+- `post-audit` may return before observation completes, but the service and proxy must label it diagnostic and must never emit `X-Zro-Verification: verified`.
+- The Python RPC session keeps `begin`, `heartbeat`, and `end` on one Unix socket connection. A disconnected session is discarded by `CollectorRpcBackend`.
+- `observer_collector/build.sh` requires readable BTF, `bpftool`, `clang`, libelf development headers, and Linux capabilities. WSL2 currently fails the real libbpf build because `libelf.h`/`libelf.pc` and kernel observer tooling are unavailable.
+- `observer_collector/src/main.rs` is fail-closed control-plane code until the real libbpf event loader is built and kernel-attached; never describe its probe output as production observation evidence.
+- `scripts/gen_release_manifest.py` and `scripts/verify_release_manifest.py` provide Ed25519-signed offline artifact verification. Include collector, proof host/guest, verifier, lockfiles, build instructions, and limitations in customer releases.

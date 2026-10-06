@@ -12,8 +12,8 @@ from zro_attest.manifest import build_merkle_root, sha256_file
 
 def select_mode(mode: str | None) -> str:
     selected = mode or os.environ.get("ZRO_MODE", "strict")
-    if selected not in {"strict", "diagnostic"}:
-        raise ValueError("ZRO_MODE must be strict or diagnostic")
+    if selected not in {"strict", "diagnostic", "post-audit"}:
+        raise ValueError("ZRO_MODE must be strict, diagnostic, or post-audit")
     return selected
 
 

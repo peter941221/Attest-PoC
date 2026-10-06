@@ -2,7 +2,7 @@
 
 This repository implements a controlled Zro verifiable zero-retention prototype. The v0.4.0 protocol binds request and response fingerprints, audit input, and validity window to the SP1 public commitment. This is not proof of truthful observation or hardware-level erasure.
 
-For the approved 2026-10-06 roadmap, evidence, implementation status, and remaining boundaries, see `002-PoC-Hardening.md`. The recommended complete observer design is in `006-Complete-Observer-Plan.md`.
+For the approved 2026-10-06 roadmap, evidence, implementation status, and remaining boundaries, see `002-PoC-Hardening.md`. The recommended complete observer design is in `006-Complete-Observer-Plan.md`; the implemented controlled-production boundary is in `007-Controlled-Production-Implementation.md`.
 
 Service and proxy default to strict mode. Strict service startup requires real manifests, SP1, SGLang, and an independently configured audit provider. No complete Linux request observer is shipped yet, so the default service intentionally refuses startup rather than substituting zero-valued counters. Mock v0.3.0 requires `ZRO_MODE=diagnostic`; the proxy labels it `diagnostic`, never `verified`.
 
@@ -27,6 +27,26 @@ The strict code verifies the policy program and request/response bindings. It do
 Run: `python -m unittest discover -s tests -v`
 
 The next milestone is a complete independent Linux observer for the real request path. Protocol verification and observer completeness remain separate acceptance gates.
+
+## Controlled Production Observer
+
+The production candidate selects an independent Unix-socket collector with `ZRO_COLLECTOR_SOCKET`. Strict mode requires `observer-envelope-v2`, the `ebpf-co-re` event source, zero dropped events, and a collector digest matching `ZRO_TRUSTED_COLLECTOR_DIGEST`. If the socket or Linux observer is unavailable, strict mode returns `OBSERVATION_UNKNOWN` instead of falling back to `strace` or zero-valued counters.
+
+```text
+ZRO_COLLECTOR_SOCKET -> UnixCollectorProvider -> CoverageEnvelope v2
+                                                   |
+                                                   v
+                                      trusted digest + SP1 proof
+                                                   |
+                                                   v
+                                           response release
+```
+
+`post-audit` returns a diagnostic response first and never emits `verified`. It is a measurement mode, not a strict zero-retention guarantee.
+
+Build the Linux-side observer on the controlled Ubuntu host with `bash observer_collector/build.sh`. The script requires BTF, `bpftool`, `clang`, libelf development files, and the configured Rust toolchain. The current WSL2 environment intentionally reports `BLOCKED` for unavailable kernel tooling and must not be used as production eBPF evidence.
+
+Create and verify a signed offline release manifest with `scripts/gen_release_manifest.py` and `scripts/verify_release_manifest.py`. Include the collector, SP1 guest/host, offline verifier, dependency lockfiles, reproducible build instructions, coverage declaration, and known limitations.
 ## Phase 1 HTTP Concepts
 
 The following examples describe legacy diagnostics. Set `ZRO_MODE=diagnostic` explicitly; they do not establish v0.4 strict observation guarantees.

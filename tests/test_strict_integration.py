@@ -36,7 +36,7 @@ class TestObserver:
                 "persistent_disk_writes": self.disk_writes, "network_egress_total": 1,
                 "network_egress_allowed": 1, "network_egress_violations": 0,
                 "request_body_logged": False, "response_body_logged": False,
-            }, CoverageEnvelope("observer-envelope-v1", "request-id", (100,), 1.0, 2.0, 0, 1, (), ("linux-request-v1",), "test-event-source", 1, 0))
+            }, CoverageEnvelope("observer-envelope-v2", "request-id", (100,), 1.0, 2.0, 0, 1, (), ("linux-request-v1",), "ebpf-co-re", 1, 0, "test", "test", "test", request_digest, response_commitment(body), (("request_start", 1),), "sha256:" + "0" * 64))
         finally:
             self.active -= 1
 
@@ -60,7 +60,7 @@ class StrictIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.sglang = httpx.AsyncClient(transport=httpx.ASGITransport(app=sglang), base_url="http://sglang")
         self.observer = TestObserver()
         proof_command = [sys.executable, "-c", "import json,sys; value=json.load(sys.stdin); print(json.dumps({**value,'bundle_version':'0.4.0','proof_system':'sp1','proof_system_version':'6.8.1','proof_status':'ready','proof_id':'proof-'+value['session_id']}))"]
-        self.gateway_app = create_app(mode="strict", inference_backend="sglang", sglang_client=self.sglang, sglang_url="http://sglang", audit_provider=self.observer, model_manifest=str(self.model_manifest), runtime_manifest=str(self.runtime_manifest), proof_command=proof_command, waiting_capacity=1)
+        self.gateway_app = create_app(mode="strict", inference_backend="sglang", sglang_client=self.sglang, sglang_url="http://sglang", audit_provider=self.observer, model_manifest=str(self.model_manifest), runtime_manifest=str(self.runtime_manifest), proof_command=proof_command, trusted_collector_digest="sha256:" + "0" * 64, waiting_capacity=1)
         self.lifespan = self.gateway_app.router.lifespan_context(self.gateway_app)
         await self.lifespan.__aenter__()
         self.gateway = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.gateway_app), base_url="http://gateway")
