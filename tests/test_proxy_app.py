@@ -32,7 +32,7 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
 
         self.upstream = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.upstream_app), base_url="http://upstream")
         self.proxy = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=create_proxy_app(upstream_client=self.upstream)),
+            transport=httpx.ASGITransport(app=create_proxy_app(upstream_client=self.upstream, mode="diagnostic")),
             base_url="http://proxy",
         )
 
@@ -44,7 +44,7 @@ class ProxyAppTests(unittest.IsolatedAsyncioTestCase):
         nonce = "11" * 32
         response = await self.proxy.post("/v1/chat/completions", headers={"X-Zro-Nonce": nonce}, json=self.payload)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.headers["x-zro-verification"], "verified")
+        self.assertEqual(response.headers["x-zro-verification"], "diagnostic")
         self.assertEqual(response.json()["choices"][0]["message"]["content"], "Hello from Zro PoC.")
 
     async def test_proxy_blocks_tampered_bundle(self):

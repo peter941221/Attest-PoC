@@ -22,7 +22,7 @@ def default_sp1_command() -> list[str]:
         raise FileNotFoundError("release SP1 host binary is missing; build proof_service first")
     if os.name == "nt":
         wsl_path = subprocess.run(["wsl", "-e", "wslpath", "-a", str(release_binary)], capture_output=True, text=True, check=True).stdout.strip()
-        return ["wsl", "-e", "bash", "-lc", wsl_path]
+        return ["wsl", "-e", wsl_path]
     return [str(release_binary)]
 
 

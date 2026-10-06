@@ -30,8 +30,8 @@ def main() -> int:
     try:
         observation.require_success()
     except RuntimeError as error:
-        print(f"SP1_REJECTED: {error}")
-        return 0 if mode != "safe" else 1
+        print("OBSERVATION_UNKNOWN: probe failed")
+        return 1
     overrides = observation.as_audit_overrides()
     has_violation = any((
         observation.persistent_disk_writes > 0,
@@ -42,16 +42,19 @@ def main() -> int:
     print(f"external_observation mode={mode} overrides={json.dumps(overrides, sort_keys=True)}")
     try:
         headers, _, bundle = build_sp1_exchange(
-            "sha256:model",
-            "sha256:runtime",
+            "sha256:" + "a" * 64,
+            "sha256:" + "b" * 64,
             PAYLOAD,
             "ab" * 32,
             audit_overrides=overrides,
             verifier_command=command,
         )
-    except (ProofCliError, ValueError) as error:
-        print(f"SP1_REJECTED: {error}")
-        return 0 if has_violation else 1
+    except ProofCliError as error:
+        print(f"{error.code}: {error}")
+        return 0 if has_violation and error.code == "POLICY_REJECTED" else 1
+    except ValueError:
+        print("INVALID_PROOF: bundle binding mismatch")
+        return 1
     if has_violation:
         print("SP1_REJECTED: backend returned ready for externally observed policy violation")
         return 1

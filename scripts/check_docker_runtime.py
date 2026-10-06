@@ -7,16 +7,37 @@ import subprocess
 import sys
 
 
-IMAGE = "zro-attest-poc:0.3.0"
-CHECK = """import json, os, pathlib
+IMAGE = "zro-attest-poc:0.4.0"
+CHECK = """import json, os, pathlib, resource
+from inference_service.app import app
 root_write = True
 try:
     pathlib.Path('/app/.zro-root-write').write_text('unexpected')
 except OSError:
     root_write = False
 pathlib.Path('/tmp/zro-runtime-check').write_text('tmpfs-ok')
-print(json.dumps({'uid': os.getuid(), 'root_write_succeeded': root_write, 'tmp_write_succeeded': True}))
+status = dict(line.split(':', 1) for line in pathlib.Path('/proc/self/status').read_text().splitlines() if ':' in line)
+def cgroup(name):
+    try:
+        return pathlib.Path('/sys/fs/cgroup', name).read_text().strip()
+    except OSError:
+        return 'unknown'
+mount_type = next((line.split()[2] for line in pathlib.Path('/proc/mounts').read_text().splitlines() if line.split()[1] == '/tmp'), 'unknown')
+print(json.dumps({'application_version': app.version, 'uid': os.getuid(), 'root_write_succeeded': root_write, 'tmp_write_succeeded': True,
+    'tmp_mount_type': mount_type, 'capabilities': status.get('CapEff', '').strip(),
+    'no_new_privileges': status.get('NoNewPrivs', '').strip(), 'core_limit': resource.getrlimit(resource.RLIMIT_CORE)[0],
+    'memory_limit': cgroup('memory.max'), 'swap_limit': cgroup('memory.swap.max'), 'pids_limit': cgroup('pids.max'),
+    'network_interfaces': sorted(os.listdir('/sys/class/net'))}))
 """
+
+
+def validate_evidence(evidence: dict) -> None:
+    if type(evidence.get("uid")) is not int or evidence["uid"] == 0:
+        raise ValueError("Container must run as non-root")
+    expected = {"application_version": "0.4.0", "root_write_succeeded": False, "tmp_write_succeeded": True, "tmp_mount_type": "tmpfs", "capabilities": "0000000000000000", "no_new_privileges": "1", "core_limit": 0, "memory_limit": "134217728", "swap_limit": "0", "pids_limit": "64", "network_interfaces": ["lo"]}
+    for field, value in expected.items():
+        if evidence.get(field) != value:
+            raise ValueError(f"Runtime boundary mismatch: {field}")
 
 
 def run(command: list[str]) -> subprocess.CompletedProcess[str]:
@@ -45,6 +66,9 @@ def main() -> int:
     result = run([
         "docker", "run", "--rm", "--read-only",
         "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=16m",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+        "--memory", "128m", "--memory-swap", "128m", "--pids-limit", "64",
+        "--ulimit", "core=0", "--network", "none",
         arguments.image, "python", "-c", CHECK,
     ])
     if result.returncode != 0:
@@ -58,13 +82,12 @@ def main() -> int:
         print(result.stdout, end="")
         return 1
     print(json.dumps(evidence, sort_keys=True))
-    if evidence["uid"] == 0:
-        print("FAIL: container ran as root", file=sys.stderr)
+    try:
+        validate_evidence(evidence)
+    except ValueError as error:
+        print(f"FAIL: {error}", file=sys.stderr)
         return 1
-    if evidence["root_write_succeeded"]:
-        print("FAIL: read-only root filesystem was writable", file=sys.stderr)
-        return 1
-    print("PASS: non-root + read-only root + writable tmpfs /tmp")
+    print("PASS: non-root/read-only/tmpfs + bounded memory/pids + no swap/core/egress/capabilities")
     return 0
 
 

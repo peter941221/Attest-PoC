@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import socket
+import subprocess
 import sys
 from pathlib import Path
 
@@ -12,6 +14,14 @@ def main() -> int:
         (sandbox / "unexpected.txt").write_text("probe data", encoding="utf-8")
     elif mode == "egress":
         print("zro-egress: 1")
+    elif mode == "network":
+        try:
+            with socket.create_connection(("203.0.113.7", 9), timeout=0.2):
+                pass
+        except OSError:
+            pass
+    elif mode == "child":
+        subprocess.run([sys.executable, "-c", "pass"], check=True)
     elif mode == "logging":
         print("request-body: sensitive-demo-payload")
         print("response-body: sensitive-demo-result")

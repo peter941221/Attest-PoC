@@ -10,7 +10,7 @@ class ProtocolTests(unittest.TestCase):
     def setUp(self):
         self.trusted = {"model_manifest_digest": "sha256:model", "runtime_manifest_digest": "sha256:runtime"}
         self.payload = {"model": "zro-poc", "messages": [{"role": "user", "content": "hello"}], "stream": False}
-        self.context = RequestContext.create(self.payload)
+        self.context = RequestContext.create(self.payload, policy_version="0.3.0")
 
     def exchange(self, *, now=1000):
         return build_mock_exchange("sha256:model", "sha256:runtime", self.payload, self.context.nonce, now=now)
@@ -33,14 +33,14 @@ class ProtocolTests(unittest.TestCase):
 
     def test_nonce_replay_is_rejected(self):
         headers, _, bundle = self.exchange()
-        other_context = RequestContext.create(self.payload)
+        other_context = RequestContext.create(self.payload, policy_version="0.3.0")
         with self.assertRaisesRegex(VerificationError, "nonce"):
             check_mock_exchange(headers, bundle, self.trusted, other_context, now=1001)
 
     def test_request_substitution_is_rejected(self):
         headers, _, bundle = self.exchange()
         other_payload = {"model": "zro-poc", "messages": [{"role": "user", "content": "different"}], "stream": False}
-        other_context = RequestContext(self.context.nonce, "sha256:wrong")
+        other_context = RequestContext(self.context.nonce, "sha256:wrong", "0.3.0")
         self.assertNotEqual(other_payload, self.payload)
         with self.assertRaisesRegex(VerificationError, "request_commitment"):
             check_mock_exchange(headers, bundle, self.trusted, other_context, now=1001)

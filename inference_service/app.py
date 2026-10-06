@@ -1,18 +1,27 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 import os
-import time
-from typing import Annotated, Any
+from contextlib import asynccontextmanager
+from typing import Any
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from inference_service.service import build_mock_exchange, build_sp1_exchange
+from audit_harness.provider import AuditProvider, ObservationError
+from inference_service.service import build_mock_exchange, finish_sp1_exchange, prepare_sp1_input
 from inference_service.sglang_client import SGLangError, complete as sglang_complete
-from zro_attest.binding import validate_nonce
-from zro_attest.proof_cli import ProofCliError
+from zro_attest.audit_v4 import validate_audit_input
+from zro_attest.binding import request_commitment, validate_nonce
+from zro_attest.config import load_manifest, select_mode
+from zro_attest.http import read_request, run_until_disconnect
+from zro_attest.proof_cli import ProofCliError, prove_sp1_async, resolve_proof_command
+from zro_attest.runtime import AttestationStore, CapacityError, SerialGate
+
+logger = logging.getLogger(__name__)
 
 
 class Message(BaseModel):
@@ -28,83 +37,121 @@ class ChatRequest(BaseModel):
     stream: bool = False
 
 
-def create_app(
-    *,
-    capacity: int = 128,
-    inference_backend: str | None = None,
-    sglang_client: httpx.AsyncClient | None = None,
-    sglang_url: str | None = None,
-) -> FastAPI:
-    if capacity < 1:
-        raise ValueError("Attestation capacity must be positive")
-    proof_backend = os.environ.get("ZRO_PROOF_BACKEND", "mock")
-    selected_inference_backend = inference_backend or os.environ.get("ZRO_INFERENCE_BACKEND", "mock")
-    if selected_inference_backend not in {"mock", "sglang"}:
-        raise ValueError("ZRO_INFERENCE_BACKEND must be mock or sglang")
-    if proof_backend not in {"mock", "sp1"}:
-        raise ValueError("ZRO_PROOF_BACKEND must be mock or sp1")
-    service = FastAPI(title="Zro Attest Inference Service", version="0.3.0")
-    attestations: dict[str, dict[str, Any]] = {}
+def create_app(*, capacity: int = 128, inference_backend: str | None = None, sglang_client: httpx.AsyncClient | None = None, sglang_url: str | None = None, mode: str | None = None, audit_provider: AuditProvider | None = None, model_manifest: str | None = None, runtime_manifest: str | None = None, proof_command: list[str] | None = None, waiting_capacity: int = 4) -> FastAPI:
+    selected_mode = select_mode(mode)
+    selected_backend = inference_backend or os.environ.get("ZRO_INFERENCE_BACKEND", "mock")
+    proof_backend = os.environ.get("ZRO_PROOF_BACKEND", "sp1" if selected_mode == "strict" else "mock")
+    if selected_backend not in {"mock", "sglang"} or proof_backend not in {"mock", "sp1"}:
+        raise ValueError("Unsupported backend")
+    if selected_mode == "diagnostic" and proof_backend != "mock":
+        raise ValueError("Diagnostic mode requires the mock proof backend")
+    store = AttestationStore(capacity)
+    gate = SerialGate(waiting_capacity=waiting_capacity)
+    digests = {}
 
-    def prune() -> None:
-        expired = [
-            key
-            for key, bundle in attestations.items()
-            if bundle.get("expires_at", bundle.get("audit_summary", {}).get("expires_at", 0)) <= int(time.time())
-        ]
-        for key in expired:
-            del attestations[key]
+    async def configure() -> None:
+        if selected_mode == "diagnostic":
+            return
+        if proof_backend != "sp1" or selected_backend != "sglang" or audit_provider is None:
+            raise ObservationError("Strict mode requires SP1, SGLang, and an independent audit provider")
+        resolve_proof_command(proof_command)
+        if not digests:
+            model_path = model_manifest or os.environ.get("ZRO_MODEL_MANIFEST_PATH")
+            runtime_path = runtime_manifest or os.environ.get("ZRO_RUNTIME_MANIFEST_PATH")
+            if not model_path or not runtime_path:
+                raise ValueError("Strict mode requires real manifests")
+            model_digest, _ = await asyncio.to_thread(load_manifest, model_path, model=True)
+            runtime_digest, _ = await asyncio.to_thread(load_manifest, runtime_path, model=False)
+            digests.update(model_manifest_digest=model_digest, runtime_manifest_digest=runtime_digest)
+
+    @asynccontextmanager
+    async def lifespan(service: FastAPI):
+        try:
+            await configure()
+            yield
+        finally:
+            store.close()
+
+    service = FastAPI(title="Zro Attest Inference Service", version="0.4.0", lifespan=lifespan)
+    service.state.attestations = store
+    service.state.admission = gate
 
     @service.get("/health")
-    async def health() -> dict[str, str]:
-        return {
-            "status": "ok",
-            "proof_system": "sp1" if proof_backend == "sp1" else "poc-mock",
-            "inference_backend": selected_inference_backend,
-        }
+    async def health() -> JSONResponse:
+        ready = selected_mode == "diagnostic" or bool(digests)
+        return JSONResponse({"status": "ok" if ready else "not-ready", "mode": selected_mode, "proof_system": proof_backend, "inference_backend": selected_backend, "observation": "configured" if audit_provider is not None else "unavailable"}, status_code=200 if ready else 503)
 
     @service.post("/v1/chat/completions")
-    async def chat_completions(payload: ChatRequest, x_zro_nonce: Annotated[str, Header()]) -> JSONResponse:
+    async def chat_completions(request: Request) -> JSONResponse:
+        nonce = request.headers.get("x-zro-nonce")
+        if nonce is None:
+            raise HTTPException(status_code=422, detail="Nonce required")
         try:
-            validate_nonce(x_zro_nonce)
-        except ValueError as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
+            validate_nonce(nonce)
+            raw_payload = await read_request(request)
+            payload = ChatRequest.model_validate(raw_payload)
+        except ValidationError as error:
+            raise HTTPException(status_code=422, detail="Invalid chat request") from error
+        except TimeoutError as error:
+            raise HTTPException(status_code=408, detail="REQUEST_BODY_TIMEOUT") from error
+        except (ValueError, TypeError, UnicodeError, RecursionError) as error:
+            raise HTTPException(status_code=400, detail="Invalid request encoding or nonce") from error
         if payload.stream:
             raise HTTPException(status_code=400, detail="Streaming is not supported")
-        prune()
-        if len(attestations) >= capacity:
-            raise HTTPException(status_code=503, detail="Attestation capacity exhausted")
 
-        request_payload = payload.model_dump(exclude_unset=True)
-        response_body: dict[str, Any] | None = None
-        if selected_inference_backend == "sglang":
-            client = sglang_client or httpx.AsyncClient()
-            try:
-                response_body = await sglang_complete(client, request_payload, base_url=sglang_url)
-            except SGLangError as error:
-                raise HTTPException(status_code=503, detail="SGLang inference unavailable") from error
-            finally:
-                if sglang_client is None:
-                    await client.aclose()
+        async def exchange() -> JSONResponse:
+            async with gate.slot():
+                await configure()
+                store.prune()
+                if len(store.bundles) >= store.capacity:
+                    raise CapacityError("Attestation capacity exhausted")
+                request_payload = raw_payload
 
-        builder = build_sp1_exchange if proof_backend == "sp1" else build_mock_exchange
+                async def completion() -> dict[str, Any]:
+                    if selected_backend == "mock":
+                        return {"object": "chat.completion", "model": "zro-poc", "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello from Zro PoC."}, "finish_reason": "stop"}]}
+                    client = sglang_client or httpx.AsyncClient(trust_env=False)
+                    try:
+                        return await sglang_complete(client, request_payload, base_url=sglang_url)
+                    finally:
+                        if sglang_client is None:
+                            await client.aclose()
+
+                if selected_mode == "diagnostic":
+                    body = await completion()
+                    headers, body, bundle = build_mock_exchange("sha256:model", "sha256:runtime", request_payload, nonce, response_body=body)
+                else:
+                    observation = await audit_provider.observe(completion, request_commitment(request_payload, nonce))
+                    counters = observation.require_complete(request_commitment(request_payload, nonce))
+                    proof_input, body = prepare_sp1_input(digests["model_manifest_digest"], digests["runtime_manifest_digest"], request_payload, nonce, audit_overrides=counters, response_body=observation.body)
+                    try:
+                        validate_audit_input(proof_input)
+                    except ValueError as error:
+                        raise ProofCliError("Observed policy rejected", code="POLICY_REJECTED") from error
+                    bundle = await prove_sp1_async(proof_input, command=proof_command)
+                    headers, body, bundle = finish_sp1_exchange(proof_input, body, bundle)
+                store.put(bundle)
+                logger.info("attestation_published mode=%s proof_system=%s", selected_mode, proof_backend)
+                return JSONResponse(content=body, headers=headers)
+
         try:
-            headers, body, bundle = builder(
-                "sha256:model",
-                "sha256:runtime",
-                request_payload,
-                x_zro_nonce,
-                response_body=response_body,
-            )
+            return await run_until_disconnect(request, exchange())
+        except ObservationError as error:
+            logger.warning("attestation_rejected category=OBSERVATION_UNKNOWN")
+            raise HTTPException(status_code=503, detail="OBSERVATION_UNKNOWN") from error
         except ProofCliError as error:
-            raise HTTPException(status_code=503, detail="SP1 proof generation unavailable") from error
-        attestations[bundle["proof_id"]] = bundle
-        return JSONResponse(content=body, headers=headers)
+            logger.warning("attestation_rejected category=%s", error.code)
+            raise HTTPException(status_code=503, detail=error.code) from error
+        except (TimeoutError, CapacityError) as error:
+            raise HTTPException(status_code=503, detail="TIMEOUT" if isinstance(error, TimeoutError) else "CAPACITY_EXHAUSTED") from error
+        except SGLangError as error:
+            raise HTTPException(status_code=503, detail="INFERENCE_UNAVAILABLE") from error
+        except (ValueError, OSError, TypeError, KeyError) as error:
+            raise HTTPException(status_code=503, detail="INVALID_CONFIGURATION_OR_BUNDLE") from error
 
     @service.get("/zro/attestation/{proof_id}")
     async def get_attestation(proof_id: str) -> dict[str, Any]:
-        prune()
-        bundle = attestations.get(proof_id)
+        bundle = store.get(proof_id)
         if bundle is None:
             raise HTTPException(status_code=404, detail="Attestation not found or expired")
         return bundle

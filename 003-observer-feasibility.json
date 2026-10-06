@@ -1,0 +1,46 @@
+{
+  "complete": false,
+  "effective_capabilities": "0000000000000000",
+  "external_reachability_checked": false,
+  "host_swap_total_bytes": 8589934592,
+  "limitations": [
+    "The syscall filter records file, connection and process metadata but excludes write/send payload syscalls",
+    "strace does not prove GPU memory erasure, kernel completeness, or malicious-host absence"
+  ],
+  "observed_listener_host": "127.0.0.1",
+  "platform": "Linux",
+  "privileges_changed": false,
+  "process_io_delta": {
+    "cancelled_write_bytes": 0,
+    "rchar": 353,
+    "read_bytes": 0,
+    "syscr": 5,
+    "syscw": 6,
+    "wchar": 785,
+    "write_bytes": 0
+  },
+  "process_io_readable": true,
+  "ptrace_scope": "1",
+  "real_response_received": true,
+  "reason": "strace 6.8 was installed without additional privileges; CUDA 13.0 and explicit SM 12.0f settings restored a localhost-only SGLang launch and a real request completed",
+  "request_seconds": 1,
+  "response_digest": "sha256:7051e70c5cb5df7ea2618ad34c89a5359df4321a62bc2a75a8d763d7d89a1823",
+  "scope": "single-real-request-feasibility",
+  "service_restart_attempted": true,
+  "service_restart_bind": "127.0.0.1",
+  "service_restart_succeeded": true,
+  "service_restart_failure": null,
+  "service_restore_attempted": true,
+  "service_restore_succeeded": true,
+  "service_restore_final_listener": true,
+  "status": "OBSERVATION_UNKNOWN",
+  "tools": {
+    "auditctl": false,
+    "bpftrace": false,
+    "strace": true
+  },
+  "strace_version": "6.8",
+  "strace_installation": "apt package installed; no kernel capability or ptrace setting changed",
+  "trace_events_readable": false,
+  "uid": 1000
+}

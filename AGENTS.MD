@@ -1,20 +1,23 @@
 # Project Zro-Attest PoC
 
 ## Project Overview
-This repository implements the first Python-only verification core for the Zro verifiable zero-retention prototype: manifests, mock inference metadata, and a fail-closed client verifier.
+This repository implements the controlled Zro zero-retention prototype with Python HTTP services, an independent audit boundary, and a v0.4 attestation protocol backed by SP1 6.8.1. Strict mode binds response fingerprints, audit input and timestamps; v0.3 mock remains explicitly diagnostic only.
 
 The prototype does not prove that audit input is truthful and is not production-grade protection against a malicious host, root administrator, side channels, or compromised hardware.
 
 ## Commands
-- `python scripts/gen_model_manifest.py --model-dir <path> --output manifests/model_manifest.json`
-- `python scripts/gen_runtime_manifest.py --output manifests/runtime_manifest.json`
+- `python -m scripts.gen_model_manifest --model-dir <path> --output manifests/model_manifest.json`
+- `python -m scripts.gen_runtime_manifest --engine <pinned-real-engine> --output manifests/runtime_manifest.json`
 - `python -m unittest discover -s tests -v`
 - `uvicorn inference_service.app:app --host 127.0.0.1 --port 8000`
-- `docker build -t zro-attest-poc:0.2.0 .`
+- `docker build -t zro-attest-poc:0.4.0 .`
 - WSL2: `cargo +succinct check --locked --manifest-path proof_service/Cargo.toml`
 - WSL2: `cargo +succinct run --locked --release --manifest-path proof_service/Cargo.toml -p proof-host`
+- WSL2 shared-type tests: `cargo +stable test --locked --manifest-path proof_service/Cargo.toml -p proof-types`
+- WSL2 formatting: `cargo +stable fmt --manifest-path proof_service/Cargo.toml --all`
 - SP1 prove: pipe versioned `AuditInput` JSON to `proof-host`; verify: append `--verify` and pipe the bundle JSON.
-- Real HTTP backend: set `ZRO_PROOF_BACKEND=sp1` and configure `ZRO_SP1_PROOF_COMMAND` as a JSON command array.
+- Strict HTTP additionally requires SGLang, real manifests and a configured independent audit provider. No complete Linux provider is shipped yet; strict startup must remain blocked rather than substitute audit defaults.
+- Set `ZRO_MODE=diagnostic` explicitly for legacy mock HTTP demos. They return `diagnostic`, not `verified`.
 - Proxy app: `uvicorn proxy.app:app --host 127.0.0.1 --port 8100`; it verifies the upstream bundle before releasing the response.
 
 ## Project Structure
@@ -41,7 +44,7 @@ The current milestone uses FastAPI, Uvicorn, HTTPX, and SP1 v6.8.1. SP1 proving 
 - `tmpfs` is temporary memory storage, not by itself proof that data never reaches swap, crash dumps, logs, or backups.
 - SP1 requires the Succinct Rust toolchain; Windows-native cargo cannot compile `sp1-jit` because it uses Unix file descriptors and shared memory.
 - SP1 `execute()` reports guest assertion failures through `ExecutionReport.exit_code`; check for a non-zero exit code instead of assuming the future resolves to `Err`. Only exit code 0 is an accepted policy execution.
-- The Python service defaults to `poc-mock` for tests. `sp1` mode requires a Linux/WSL2 CLI command and returns HTTP 503 when proof generation is unavailable.
+- The service and proxy default to strict mode; tests explicitly select diagnostics or supply test adapters. Strict proof workers run natively in Linux; the standalone controlled CLI demos may still invoke WSL from Windows.
 
 ## Independent Audit Harness
 - `audit_harness/collector.py` is intentionally outside `inference_service/`; it observes a probe in a temporary sandbox and emits external evidence.
@@ -63,6 +66,12 @@ The current milestone uses FastAPI, Uvicorn, HTTPX, and SP1 v6.8.1. SP1 proving 
 - The release WSL SP1 host command now succeeds from Python; a real safe bundle returned `proof_status=ready` on 2026-10-06.
 - P8 is complete only when the acceptance script reports `ACCEPTANCE: PASS`; the real SGLang-to-proxy path is verified separately, while Docker status remains an environment prerequisite.
 
+## Strace Diagnostic Boundary
+- `scripts/run_strace_probe.py` is a Linux-only diagnostic tool; Windows must skip it rather than accept any PATH executable named `strace`.
+- `005-strace-probe-results.json` is the reproducible five-case matrix. Its PASS means expected diagnostic signals were detected, not that observation coverage is complete.
+- `audit_harness/strace_provider.py` must remain `complete=False` until request-scoped coverage, event-loss detection, and response binding are independently proven.
+- Clean parsing is not complete coverage. Timeouts, non-zero exits, parse errors, and trace truncation are evidence-quality failures for the safe probe.
+
 ## Final Acceptance
 - `scripts/run_acceptance.py` is the one-command P8 acceptance entrypoint.
 - It derives the release SP1 host command on Windows through WSL when `ZRO_SP1_PROOF_COMMAND` is not set.
@@ -74,6 +83,23 @@ The current milestone uses FastAPI, Uvicorn, HTTPX, and SP1 v6.8.1. SP1 proving 
 - Configure `ZRO_SGLANG_URL`, `ZRO_SGLANG_MODEL`, and `ZRO_SGLANG_TIMEOUT_SECONDS`.
 - The gateway calls SGLang non-streaming, preserves the returned chat-completion JSON, and creates the attestation for that same request session.
 - Keep prefix/Radix cache, HiCache, LMCache, and request/response body logging disabled for the first retention experiment. These are operational assumptions, not cryptographic guarantees.
-- On RTX 5090 / compute capability 12.0, use CUDA 13.0 plus Torch-native attention and disable FlashInfer-backed paths; the system CUDA compiler may otherwise fail on `compute_120a`.
+- On RTX 5090 / compute capability 12.0, use CUDA 13.0 plus Torch-native attention, PyTorch sampling, and no FlashInfer attention/GEMM backend. SGLang may still JIT-compile FlashInfer normalization kernels; the system CUDA compiler must therefore be CUDA 13.0 and the architecture must be fixed to 12.0f.
+- Start the local RTX 5090 service with `wsl.exe -e bash scripts/run_sglang_wsl.sh` from the repository. The launcher fixes `CUDA_HOME=/usr/local/cuda-13.0`, `FLASHINFER_CUDA_ARCH_LIST=12.0f`, loopback binding, Torch-native attention, PyTorch sampling, no Radix cache and disabled CUDA Graphs. Do not rely on `/usr/bin/nvcc` (CUDA 12.0); FlashInfer JIT uses CUDA 13.0 flags such as `--compress-mode=size`.
 - WSL2 may emit a localhost proxy warning; unset proxy variables inside the SGLang launch shell. Windows HTTP clients must use `trust_env=False` for loopback calls, or Clash can intercept `127.0.0.1` and cause misleading timeout/502 failures.
-- Real SP1 proving is synchronous and measured at roughly 40 seconds for the small Qwen request in this environment; set `ZRO_UPSTREAM_TIMEOUT_SECONDS` to a value such as `900` on the proxy.
+- HTTP proving is asynchronous and serialized. Proxy upstream timeout defaults to 300 seconds and must be finite and no greater than 300; HTTP proof CLI defaults to 240 seconds, standalone CLI to 300. Body reception has its own ten-second deadline.
+
+## Hardening Review Boundaries
+- D1-D3 were approved on 2026-10-06. `002-PoC-Hardening.md` records implementation and limits; observation tool installation, additional privileges and model restart remain separate decisions.
+- The v0.3.0 public commitment omits timestamps and response content. Outer bundle expiry checks do not establish cryptographic timestamp binding.
+- Mock diagnostic success must never be labeled `verified`; strict paths accept only v0.4 SP1.
+- Legacy diagnostic paths use placeholders. Strict paths load and check actual model files, require runtime policy manifests and complete bound observation; missing observation returns `OBSERVATION_UNKNOWN`.
+- Proof backend unavailability is not correct policy rejection. Negative acceptance must distinguish policy rejection from timeout and infrastructure failure.
+- Releasing Python references is not physical memory erasure. Observation gaps and unobservable GPU state remain explicit limitations.
+- The audit digest has a fixed cross-language binary encoding. The guest recomputes it; do not revert to committing an unchecked caller-provided digest.
+- Response fingerprints use type-tagged encoding, not generic JSON serialization. Reject duplicate keys, invalid Unicode and non-finite numbers.
+- Run one application worker: cache, admission and nonce replay state are process-local. Cache has a 32 MiB encoded-content budget plus entry limits; these are not Python heap measurements.
+- Keep nonce retries fresh. Strict proxy retains used challenges for 600 seconds with a 128-entry cap; restart does not preserve the registry.
+- The custom Succinct toolchain lacks rustfmt and rustdoc in this environment. Use stable for formatting and shared-type tests, but Succinct for guest/host builds.
+- Windows WSL commands must invoke the Linux binary directly, not `bash -lc binary --verify`, where the extra argument becomes the shell name instead of a binary argument.
+- Linux feasibility is `OBSERVATION_UNKNOWN`: no observer tools are installed, tracefs is unreadable, host swap remains enabled and the existing model listener is `0.0.0.0`. No permissions or existing model process were changed.
+- Docker probe isolation is not GPU-service deployment evidence. `.dockerignore` restricts build context to runtime packages and excludes private root documents, Rust build output and proof reports.

@@ -7,8 +7,10 @@ import secrets
 from dataclasses import dataclass
 from typing import Any
 
-POLICY_VERSION = "0.3.0"
-PROOF_TTL_SECONDS = 60
+POLICY_VERSION = "0.4.0"
+LEGACY_POLICY_VERSION = "0.3.0"
+PROOF_TTL_SECONDS = 300
+LEGACY_PROOF_TTL_SECONDS = 60
 
 
 def validate_nonce(nonce: str) -> None:
@@ -29,6 +31,6 @@ class RequestContext:
     policy_version: str = POLICY_VERSION
 
     @classmethod
-    def create(cls, payload: dict[str, Any]) -> "RequestContext":
+    def create(cls, payload: dict[str, Any], *, policy_version: str = POLICY_VERSION) -> "RequestContext":
         nonce = secrets.token_hex(32)
-        return cls(nonce, request_commitment(payload, nonce))
+        return cls(nonce, request_commitment(payload, nonce), policy_version)

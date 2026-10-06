@@ -13,7 +13,7 @@ class ProofCliTests(unittest.TestCase):
 
     def test_cli_failure_is_explicit(self):
         command = [sys.executable, "-c", "import sys; print('rejected', file=sys.stderr); sys.exit(1)"]
-        with self.assertRaisesRegex(ProofCliError, "rejected"):
+        with self.assertRaisesRegex(ProofCliError, "failed"):
             run_sp1_cli({}, command=command)
 
     def test_cli_non_object_output_is_rejected(self):

@@ -12,7 +12,7 @@ class AuditTests(unittest.TestCase):
     def setUp(self):
         self.trusted = {"model_manifest_digest": "sha256:model", "runtime_manifest_digest": "sha256:runtime"}
         self.payload = {"model": "zro-poc", "messages": [{"role": "user", "content": "hello"}], "stream": False}
-        self.context = RequestContext.create(self.payload)
+        self.context = RequestContext.create(self.payload, policy_version="0.3.0")
 
     def test_environment_injects_disk_write(self):
         with patch.dict(os.environ, {"ZRO_POC_FORCE_DISK_WRITE": "1"}, clear=False):

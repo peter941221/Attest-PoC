@@ -1,10 +1,28 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use proof_types::{AuditInput, ProofBundle, PublicCommitment, BUNDLE_VERSION, PROOF_SYSTEM, SP1_VERSION};
+use bincode::Options;
+use proof_types::{
+    AuditInput, ProofBundle, PublicCommitment, BUNDLE_VERSION, PROOF_SYSTEM, SP1_VERSION,
+};
 use sha2::{Digest, Sha256};
 use sp1_sdk::{include_elf, prelude::*, Prover, ProverClient, SP1ProofWithPublicValues, SP1Stdin};
-use std::{env, error::Error, io::{self, Read}};
+use std::{
+    env,
+    error::Error,
+    io::{self, Read},
+};
 
 const ELF: Elf = include_elf!("proof-program");
+
+#[derive(Debug)]
+struct InvalidProofError(&'static str);
+
+impl std::fmt::Display for InvalidProofError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl Error for InvalidProofError {}
 
 fn guest_program_id() -> String {
     let digest = Sha256::digest(&*ELF);
@@ -18,14 +36,15 @@ fn read_stdin_json<T: serde::de::DeserializeOwned>() -> Result<T, Box<dyn Error>
 }
 
 fn sample_input() -> AuditInput {
-    AuditInput {
+    let mut input = AuditInput {
         session_id: "session-sp1-demo".to_string(),
-        model_manifest_digest: "sha256:model".to_string(),
-        runtime_manifest_digest: "sha256:runtime".to_string(),
+        model_manifest_digest: format!("sha256:{}", "a".repeat(64)),
+        runtime_manifest_digest: format!("sha256:{}", "b".repeat(64)),
         nonce: "00".repeat(32),
-        request_commitment: "sha256:request".to_string(),
+        request_commitment: format!("sha256:{}", "c".repeat(64)),
+        response_commitment: format!("sha256:{}", "d".repeat(64)),
         audit_digest: "sha256:audit".to_string(),
-        policy_version: "0.3.0".to_string(),
+        policy_version: BUNDLE_VERSION.to_string(),
         persistent_disk_writes: 0,
         network_egress_total: 0,
         network_egress_allowed: 0,
@@ -34,10 +53,15 @@ fn sample_input() -> AuditInput {
         response_body_logged: false,
         issued_at: 1791158400,
         expires_at: 1791158460,
-    }
+    };
+    input.audit_digest = input.compute_digest();
+    input
 }
 
-async fn run_negative_sample_tests(client: &impl Prover, input: &AuditInput) -> Result<(), Box<dyn Error>> {
+async fn run_negative_sample_tests(
+    client: &impl Prover,
+    input: &AuditInput,
+) -> Result<(), Box<dyn Error>> {
     for scenario in ["disk", "egress", "request_log", "response_log"] {
         let mut invalid = input.clone();
         match scenario {
@@ -50,17 +74,25 @@ async fn run_negative_sample_tests(client: &impl Prover, input: &AuditInput) -> 
             "response_log" => invalid.response_body_logged = true,
             _ => unreachable!(),
         }
+        invalid.audit_digest = invalid.compute_digest();
         let mut stdin = SP1Stdin::new();
         stdin.write(&invalid);
         let (_, report) = client.execute(ELF, stdin).await?;
         if report.exit_code == 0 {
             return Err(format!("guest accepted invalid sample: {scenario}").into());
         }
-        eprintln!("rejected invalid audit: {scenario} (guest exit code {})", report.exit_code);
+        eprintln!(
+            "rejected invalid audit: {scenario} (guest exit code {})",
+            report.exit_code
+        );
     }
     Ok(())
 }
 async fn prove(input: AuditInput) -> Result<(), Box<dyn Error>> {
+    if input.validate_policy().is_err() {
+        println!("{{\"error_code\":\"POLICY_REJECTED\"}}");
+        std::process::exit(3);
+    }
     let mut stdin = SP1Stdin::new();
     stdin.write(&input);
     let client = ProverClient::builder().cpu().build().await;
@@ -92,6 +124,7 @@ async fn prove(input: AuditInput) -> Result<(), Box<dyn Error>> {
         session_id: input.session_id,
         nonce: input.nonce,
         request_commitment: input.request_commitment,
+        response_commitment: input.response_commitment,
         policy_version: input.policy_version,
         model_manifest_digest: input.model_manifest_digest,
         runtime_manifest_digest: input.runtime_manifest_digest,
@@ -99,6 +132,22 @@ async fn prove(input: AuditInput) -> Result<(), Box<dyn Error>> {
         expires_at: input.expires_at,
     };
     println!("{}", serde_json::to_string(&bundle)?);
+    Ok(())
+}
+
+async fn execute(input: AuditInput) -> Result<(), Box<dyn Error>> {
+    let mut stdin = SP1Stdin::new();
+    stdin.write(&input);
+    let client = ProverClient::builder().cpu().build().await;
+    let (_, report) = client.execute(ELF, stdin).await?;
+    if report.exit_code != 0 {
+        println!(
+            "{}",
+            serde_json::json!({"error_code": "POLICY_REJECTED", "exit_code": report.exit_code})
+        );
+        std::process::exit(3);
+    }
+    println!("{}", serde_json::json!({"exit_code": 0}));
     Ok(())
 }
 
@@ -110,16 +159,27 @@ async fn verify(bundle: ProofBundle) -> Result<(), Box<dyn Error>> {
         || bundle.proof_encoding != "base64-bincode"
         || bundle.guest_program_id != guest_program_id()
     {
-        return Err("bundle metadata mismatch".into());
+        return Err(InvalidProofError("bundle metadata mismatch").into());
     }
-    let proof_bytes = STANDARD.decode(bundle.proof_bytes)?;
-    let proof: SP1ProofWithPublicValues = bincode::deserialize(&proof_bytes)?;
+    let proof_bytes = STANDARD
+        .decode(bundle.proof_bytes)
+        .map_err(|_| InvalidProofError("invalid proof encoding"))?;
+    let proof: SP1ProofWithPublicValues = bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .with_limit(32 * 1024 * 1024)
+        .reject_trailing_bytes()
+        .deserialize(&proof_bytes)
+        .map_err(|_| InvalidProofError("invalid proof serialization"))?;
     let client = ProverClient::builder().cpu().build().await;
     let proving_key = client.setup(ELF).await?;
-    client.verify(&proof, proving_key.verifying_key(), None)?;
-    let public_values = STANDARD.decode(bundle.public_values)?;
+    client
+        .verify(&proof, proving_key.verifying_key(), None)
+        .map_err(|_| InvalidProofError("invalid cryptographic proof"))?;
+    let public_values = STANDARD
+        .decode(bundle.public_values)
+        .map_err(|_| InvalidProofError("invalid public values encoding"))?;
     if proof.public_values.to_vec() != public_values {
-        return Err("public values mismatch".into());
+        return Err(InvalidProofError("public values mismatch").into());
     }
     let mut values = proof.public_values.clone();
     let commitment = values.read::<PublicCommitment>();
@@ -128,15 +188,21 @@ async fn verify(bundle: ProofBundle) -> Result<(), Box<dyn Error>> {
         || commitment.runtime_manifest_digest != bundle.runtime_manifest_digest
         || commitment.nonce != bundle.nonce
         || commitment.request_commitment != bundle.request_commitment
+        || commitment.response_commitment != bundle.response_commitment
+        || commitment.issued_at != bundle.issued_at
+        || commitment.expires_at != bundle.expires_at
         || commitment.audit_digest != bundle.audit_digest
         || commitment.policy_version != bundle.policy_version
         || !commitment.zero_persistent_disk_write
         || !commitment.zero_network_egress_violation
         || !commitment.no_sensitive_logging
     {
-        return Err("public commitment mismatch".into());
+        return Err(InvalidProofError("public commitment mismatch").into());
     }
-    println!("{{\"verified\":true,\"proof_id\":\"{}\"}}", bundle.proof_id);
+    println!(
+        "{}",
+        serde_json::json!({"verified": true, "proof_id": bundle.proof_id})
+    );
     Ok(())
 }
 
@@ -146,12 +212,13 @@ async fn main() {
     let result = async {
         match env::args().nth(1).as_deref() {
             Some("--verify") => verify(read_stdin_json()?).await,
+            Some("--execute") => execute(read_stdin_json()?).await,
             Some("--sample") => {
                 let input = sample_input();
                 let client = ProverClient::builder().cpu().build().await;
                 run_negative_sample_tests(&client, &input).await?;
                 prove(input).await
-            },
+            }
             None => prove(read_stdin_json()?).await,
             Some(mode) => Err(format!("unsupported mode: {mode}").into()),
         }
@@ -159,6 +226,13 @@ async fn main() {
     .await;
     if let Err(error) = result {
         eprintln!("proof-host error: {error}");
-        std::process::exit(1);
+        let is_invalid_proof = error.downcast_ref::<InvalidProofError>().is_some();
+        let error_code = if is_invalid_proof {
+            "INVALID_PROOF"
+        } else {
+            "BACKEND_UNAVAILABLE"
+        };
+        println!("{}", serde_json::json!({"error_code": error_code}));
+        std::process::exit(if is_invalid_proof { 4 } else { 1 });
     }
 }

@@ -5,8 +5,7 @@ use proof_types::{AuditInput, PublicCommitment};
 
 pub fn main() {
     let audit = sp1_zkvm::io::read::<AuditInput>();
-    assert!(audit.model_manifest_digest.starts_with("sha256:"));
-    assert!(audit.runtime_manifest_digest.starts_with("sha256:"));
+    audit.validate_policy().expect("invalid audit policy input");
     assert_eq!(
         audit.persistent_disk_writes, 0,
         "persistent disk write detected"
@@ -32,8 +31,11 @@ pub fn main() {
         runtime_manifest_digest: audit.runtime_manifest_digest,
         nonce: audit.nonce,
         request_commitment: audit.request_commitment,
+        response_commitment: audit.response_commitment,
         audit_digest: audit.audit_digest,
         policy_version: audit.policy_version,
+        issued_at: audit.issued_at,
+        expires_at: audit.expires_at,
         zero_persistent_disk_write: true,
         zero_network_egress_violation: true,
         no_sensitive_logging: true,

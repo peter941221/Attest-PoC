@@ -32,6 +32,7 @@ class SGLangIntegrationTests(unittest.IsolatedAsyncioTestCase):
             transport=httpx.ASGITransport(
                 app=create_app(
                     capacity=2,
+                    mode="diagnostic",
                     inference_backend="sglang",
                     sglang_client=self.sglang_client,
                     sglang_url="http://sglang",

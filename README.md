@@ -1,6 +1,20 @@
 # Project Zro-Attest PoC
 
-This is the first implementation slice of the Zro verifiable zero-retention prototype.
+This repository implements a controlled Zro verifiable zero-retention prototype. The v0.4.0 protocol binds request and response fingerprints, audit input, and validity window to the SP1 public commitment. This is not proof of truthful observation or hardware-level erasure.
+
+For the approved 2026-10-06 roadmap, evidence, implementation status, and remaining boundaries, see `002-PoC-Hardening.md`. The recommended complete observer design is in `006-Complete-Observer-Plan.md`.
+
+Service and proxy default to strict mode. Strict service startup requires real manifests, SP1, SGLang, and an independently configured audit provider. No complete Linux request observer is shipped yet, so the default service intentionally refuses startup rather than substituting zero-valued counters. Mock v0.3.0 requires `ZRO_MODE=diagnostic`; the proxy labels it `diagnostic`, never `verified`.
+
+New checks:
+
+- `python scripts/check_linux_observer.py`: read-only Linux feasibility assessment; exit 2 means incomplete observation.
+- `python scripts/run_hardening_acceptance.py`: real v0.4 proof, verifier tampering, and guest negative cases. Protocol pass still exits 2 while the complete observer is unavailable.
+- `python scripts/check_docker_runtime.py`: actual non-root/read-only/tmpfs, memory/process limits, no swap/core dumps, dropped capabilities, and isolated-network checks for a small runtime probe, not GPU inference deployment.
+
+The HTTP runtime uses one serial execution lane, four waiting slots, ten-second body/admission limits, a 300-second execution deadline, and a 240-second proof CLI deadline. Its proof cache also has a 32 MiB encoded-content budget. Run one application worker. Strict HTTP proof cancellation is Linux-native; Windows-to-WSL launchers are rejected because terminating the launcher does not establish Linux process-tree cleanup. Standalone controlled CLI demos support direct WSL execution with a 300-second CLI deadline.
+
+Response fingerprints use the documented type-tagged encoding, not an implied JSON standard. Model manifests cover actual local files; runtime manifests declare intended policy, not measured runtime truth.
 
 ```text
 [model files] -> [model manifest] -> [trusted digest]
@@ -8,12 +22,14 @@ This is the first implementation slice of the Zro verifiable zero-retention prot
 [mock response] -> [runtime/audit metadata] -> [fail-closed verifier]
 ```
 
-The current code verifies protocol consistency only. It does not claim that the audit collector is honest or that the host cannot tamper with runtime state.
+The strict code verifies the policy program and request/response bindings. It does not establish collector truthfulness or protection against host tampering.
 
 Run: `python -m unittest discover -s tests -v`
 
-The next integration step is a real HTTP service, followed by a version-pinned zkVM verifier.
+The next milestone is a complete independent Linux observer for the real request path. Protocol verification and observer completeness remain separate acceptance gates.
 ## Phase 1 HTTP Concepts
+
+The following examples describe legacy diagnostics. Set `ZRO_MODE=diagnostic` explicitly; they do not establish v0.4 strict observation guarantees.
 
 - HTTP request: the client asks the service to perform an operation.
 - HTTP response: the service returns a body plus metadata headers.
@@ -26,7 +42,7 @@ Run the service with:
 uvicorn inference_service.app:app --host 127.0.0.1 --port 8000
 ```
 
-The default test backend remains `poc-mock` for fast diagnostics. The real backend is SP1 6.8.1 and is selected with `ZRO_PROOF_BACKEND=sp1`.
+The diagnostic backend remains `poc-mock`. Strict mode uses SP1 6.8.1 and additionally requires independent observation and real manifests.
 ## Request Binding Basics
 
 A nonce is a one-time random challenge. The request commitment is a SHA-256 fingerprint of the request payload plus that nonce. The proxy compares both values so a response for one request cannot be replayed for another.
@@ -150,15 +166,24 @@ The inference service can now use a real SGLang OpenAI-compatible server while k
 
 ```text
 ZRO_INFERENCE_BACKEND=sglang
+ZRO_MODE=diagnostic
 ZRO_SGLANG_URL=http://127.0.0.1:30000
 ZRO_SGLANG_MODEL=your-served-model-name
 ZRO_SGLANG_TIMEOUT_SECONDS=120
 uvicorn inference_service.app:app --host 127.0.0.1 --port 8000
 ```
 
-The gateway sends the request to SGLang first, receives the complete non-streaming JSON response, then attaches the attestation bundle to that exact response. The proxy releases the response only after the configured proof verifier succeeds.
+Diagnostic mode preserves the SGLang response and attaches mock metadata; the proxy performs consistency checks only. Strict mode requires an independent observer to wrap the request and supply complete bound evidence before producing and verifying a real proof.
 
-The verified local runtime on 2026-10-06 used SGLang 0.5.19, Qwen2.5-0.5B-Instruct, an RTX 5090, and SP1 6.8.1. The gateway returned real model content with `proof_status=ready`; the proxy then returned `X-Zro-Verification: verified`. This is controlled PoC evidence, not a production guarantee that model data cannot remain in GPU memory, drivers, swap, crash dumps, or hardware.
+The verified local runtime on 2026-10-06 used SGLang 0.5.19, Qwen2.5-0.5B-Instruct, an RTX 5090, and SP1 6.8.1.
+For the RTX 5090 WSL2 runtime, start SGLang with the repository launcher so the compiler and GPU architecture are deterministic:
+
+```text
+wsl.exe -e bash /mnt/c/Projects/Moonmath-Projects/Attest-PoC/scripts/run_sglang_wsl.sh
+```
+
+The launcher pins CUDA 13.0 nvcc, FLASHINFER_CUDA_ARCH_LIST=12.0f, loopback binding, Torch-native attention, PyTorch sampling, disabled Radix cache, and disabled CUDA Graphs. The CUDA 12.0 system compiler is incompatible with the installed FlashInfer JIT flags and must not be used for this runtime.
+ The gateway returned real model content with `proof_status=ready`; the proxy then returned `X-Zro-Verification: verified`. This is controlled PoC evidence, not a production guarantee that model data cannot remain in GPU memory, drivers, swap, crash dumps, or hardware.
 
 For the first zero-retention experiment, keep SGLang conservative: use `stream=false`, disable prefix/Radix cache, do not enable LMCache or other external KV cache, avoid session-shared caches, and do not log request or response bodies. These settings reduce reuse and persistence paths; they do not prove that GPU memory or every driver-level buffer has been erased.
 

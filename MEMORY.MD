@@ -57,3 +57,46 @@ The SGLang-selectable gateway path now preserves the real upstream chat-completi
 ## 2026-10-06 - Real SGLang and SP1 path
 
 SGLang 0.5.19 served a real Qwen2.5-0.5B-Instruct response; the Python gateway returned HTTP 200 with `X-Zro-Proof-System: sp1` and `X-Zro-Proof-Status: ready`; the fail-closed proxy independently verified the SP1 6.8.1 bundle and returned HTTP 200 with `X-Zro-Verification: verified`. The first proxy attempt failed because HTTPX inherited the Windows Clash proxy and defaulted to a five-second timeout. `proxy/app.py` now uses `trust_env=False`, configurable `ZRO_UPSTREAM_TIMEOUT_SECONDS` (default 900), and explicit 503 handling for upstream HTTP errors. The successful proxy request completed in 58.52 seconds. This remains a controlled PoC: SP1 proves supplied policy fields, not truthful collection or hardware-level zero retention.
+
+## 2026-10-06 - Progress review and proposed hardening roadmap
+
+The progress review reran the one-command acceptance successfully: 35 Python tests, the observer matrix, real SP1 safe/violation cases, and Docker UID 100/read-only/tmpfs checks. The real SGLang request was not rerun; its 58.52-second result remains a prior single-request observation, not a throughput benchmark.
+
+Added root document 002-PoC-Hardening.md with evidence, trust boundaries, proposed protocol integrity fixes, real-request observation, manifest identity, bounded execution, data lifecycle, fault classification, acceptance criteria, and deferred features. Linked it from README.md and recorded reusable review caveats in AGENTS.MD.
+
+D1-D3 remain pending: a new strict protocol version with isolated legacy diagnostics; a restricted Linux observer feasibility trial with single-request attribution; and a local, single-tenant, non-streaming delivery scope. No protocol, runtime, permissions, or security behavior was changed. Observer tool selection and any extra kernel privileges require a separate decision after feasibility evidence.
+
+
+## 2026-10-06 - Approved v0.4 hardening implementation
+
+D1-D3 were approved. Implemented v0.4 response and timestamp public commitments, deterministic cross-language audit hashing recomputed in the guest, strict-by-default HTTP paths, isolated v0.3 mock diagnostics, actual model manifest verification, and a bound/completeness-checked observer interface. No complete Linux observer is shipped; strict startup and requests remain blocked without one rather than substituting zero counters.
+
+Added serial admission, bounded waiting, ten-second body reception, asynchronous proof workers, cancellation and process-group cleanup, active proof expiry with a 32 MiB encoded-content budget, and bounded nonce reuse rejection. Windows-to-WSL launchers are intentionally excluded from strict cancellable HTTP workers; controlled CLI demos invoke the Linux binary directly. Output errors are sanitized; policy rejection, invalid proof, timeout, output capacity, and backend failures are distinguishable. The Docker context now includes only runtime packages and the probe imports the v0.4 application.
+
+Final validation: 89 Python tests passed on Windows and Linux/WSL, with ResourceWarning treated as an error in dedicated suite runs; four Rust shared-type tests and the stable formatting check passed; the release host built with Succinct. The complete controlled P8 command passed again with 89 tests, safe SP1 ready, three explicit policy rejections, and Docker UID 100/read-only/tmpfs plus actual 128 MiB memory, zero swap, 64 pids, zero core limit, zero effective capabilities, no-new-privileges, and loopback-only interfaces. These Docker observations are not GPU deployment or host-wide erasure guarantees.
+
+004-hardening-results.json records a real model answer bound to a real SP1 proof with controlled audit and identity inputs. All 13 cases passed: one safe proof and twelve tamper/policy rejections. The latest Windows-to-WSL run measured inference 0.129 seconds, proving 40.226 seconds, verification 17.647 seconds, and the entire matrix 201.345 seconds. The serialized binary proof was 2,779,502 bytes. This is a single-run acceptance measurement, not throughput, a speedup claim, or complete strict HTTP observation.
+
+003-observer-feasibility.json records OBSERVATION_UNKNOWN: the live model responded, but auditctl/bpftrace/strace are absent, tracefs is unreadable, effective capabilities are zero and ptrace_scope is 1. Host swap remains 8 GiB and the existing SGLang listener is 0.0.0.0; external reachability was not tested. No observer tool was installed, no kernel permission was expanded and no existing service was restarted. Overall hardening remains BLOCKED_OBSERVER; tool selection/installation and a controlled model restart need a separate decision.
+
+002-PoC-Hardening.md now contains approval, exact encoding/deadline definitions, implementation scope, remaining risks, results, and reproduction explanations. AGENTS.MD records reusable pitfalls: stable tooling for rustfmt/rustdoc, direct WSL binary argument forwarding, active pipe draining after cancellation/output failure, explicit application lifespans in integration tests, and the distinction between controlled protocol acceptance and complete observation.
+
+## 2026-10-06 - strace feasibility attempt
+
+With explicit approval, installed Linux strace 6.8 through apt without changing effective capabilities, ptrace_scope, or other kernel settings. A controlled restart attempted to bind the SGLang service to 127.0.0.1 and used metadata-only syscall filters; strace captured model-initialization file/process events without request-body tracing. The localhost launch did not reach a stable ready state. A recovery launch briefly listened on the original address, then its scheduler failed with `FlashInfer requires GPUs with sm75 or higher` and the service exited. No real request was sent, so request-level observation remains unverified and the service is currently not ready. `003-observer-feasibility.json` records this as `OBSERVATION_UNKNOWN`, not success.
+
+
+## 2026-10-06 - RTX 5090 runtime repair
+
+The SGLang failure had two environment causes: FlashInfer auto-detection produced an empty target set for SM 12.0, and /usr/bin/nvcc was CUDA 12.0 while the installed PyTorch/FlashInfer runtime was CUDA 13.0. Setting FLASHINFER_CUDA_ARCH_LIST=12.0f and CUDA_HOME=/usr/local/cuda-13.0 fixed JIT compilation; the repository launcher scripts/run_sglang_wsl.sh now makes these requirements reproducible. With Torch-native attention, PyTorch sampling, disabled Radix cache and disabled CUDA Graphs, FlashInfer kernels compiled and the service bound to 127.0.0.1. The first request spent about 120 seconds in warmup and exceeded the short client timeout; the warmed second request returned HTTP 200 in 1 second with a 514-byte response, and the traced service remained healthy. This validates runtime recovery and a real local request, not complete independent retention observation.
+
+
+## 2026-10-06 - Conservative strace provider
+
+Added audit_harness/strace_provider.py to parse externally managed strace metadata for file-open and network-connect diagnostics. It deliberately returns complete=false because the current trace filter has no per-request marker and does not cover write/send payload events; strict verification therefore remains fail-closed. Tests cover loopback versus external connections, write-open detection and rejection of incomplete coverage.
+
+## 2026-10-06 - Strace diagnostic matrix hardening
+
+Fixed a fail-open risk where `allow_incomplete=False` could promote clean parsing into `complete=true`; the provider now always returns `complete=false` until a real coverage proof exists. Added Linux-only runner enforcement, process-group cleanup on timeout, bounded stdout/stderr and trace reads, lifecycle-line parsing, and safe-mode rejection for timeout, parse errors, non-zero exit, or trace truncation.
+
+The WSL2 five-case matrix is recorded in `005-strace-probe-results.json`: safe passed with zero observed violations; disk, external network, sensitive logging, and child process probes were each rejected with the expected signal. Windows ran the same suite with Linux-only probes skipped; WSL ran all 95 tests successfully. This is diagnostic evidence only and does not make the observer complete or production-grade.

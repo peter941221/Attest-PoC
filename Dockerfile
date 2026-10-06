@@ -9,6 +9,7 @@ RUN pip install --no-cache-dir -r /app/inference_service/requirements.txt
 COPY zro_attest /app/zro_attest
 COPY inference_service /app/inference_service
 COPY proxy /app/proxy
+COPY audit_harness /app/audit_harness
 
 RUN addgroup --system zro && adduser --system --ingroup zro zro
 USER zro

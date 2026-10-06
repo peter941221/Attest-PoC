@@ -1,0 +1,19 @@
+{
+  "date": "2026-10-06",
+  "status": "DIAGNOSTIC_MATRIX_PASS",
+  "command": "Linux/WSL shell: python scripts/run_strace_probe.py <mode>",
+  "scope": "self-started Linux child-process metadata",
+  "cases": [
+    {"mode": "safe", "expected_exit": 0, "observed_exit": 0, "network_connections": 0, "external_connections": 0, "suspicious_file_opens": 0, "child_process_execs": 0, "request_body_logged": false, "response_body_logged": false, "parse_errors": 0, "trace_truncated": false, "timed_out": false},
+    {"mode": "disk", "expected_exit": 2, "observed_exit": 2, "suspicious_file_opens": 1, "parse_errors": 0, "trace_truncated": false, "timed_out": false},
+    {"mode": "network", "expected_exit": 2, "observed_exit": 2, "network_connections": 1, "external_connections": 1, "parse_errors": 0, "trace_truncated": false, "timed_out": false},
+    {"mode": "logging", "expected_exit": 2, "observed_exit": 2, "request_body_logged": true, "response_body_logged": true, "parse_errors": 0, "trace_truncated": false, "timed_out": false},
+    {"mode": "child", "expected_exit": 2, "observed_exit": 2, "child_process_execs": 1, "parse_errors": 0, "trace_truncated": false, "timed_out": false}
+  ],
+  "limitations": [
+    "strace metadata is diagnostic evidence, not a complete observer",
+    "the provider always emits complete=false and cannot authorize strict responses",
+    "the probes do not establish kernel-level visibility of memory, GPU residue, swap, crash dumps, backups, or a malicious root administrator",
+    "the network probe attempts a documentation-address connection and sends no application payload"
+  ]
+}
