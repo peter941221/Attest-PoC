@@ -70,6 +70,8 @@ Run it with:
 ```text
 uvicorn proxy.app:app --host 127.0.0.1 --port 8100
 ```
+
+For the real local SGLang plus SP1 path, configure the proxy with `ZRO_UPSTREAM_URL=http://127.0.0.1:8001` and `ZRO_UPSTREAM_TIMEOUT_SECONDS=900`. The long timeout is required because proving and independent verification are deliberately synchronous in this PoC. The proxy uses `trust_env=False` for its local HTTP client so a desktop Clash or corporate proxy cannot intercept loopback traffic.
 ## Independent Audit Harness
 
 The repository now includes a separate observer under `audit_harness/`. It launches a probe in a temporary sandbox and records filesystem writes, explicit egress markers, and sensitive-body markers without importing the inference service's internal audit state.
@@ -155,6 +157,8 @@ uvicorn inference_service.app:app --host 127.0.0.1 --port 8000
 ```
 
 The gateway sends the request to SGLang first, receives the complete non-streaming JSON response, then attaches the attestation bundle to that exact response. The proxy releases the response only after the configured proof verifier succeeds.
+
+The verified local runtime on 2026-10-06 used SGLang 0.5.19, Qwen2.5-0.5B-Instruct, an RTX 5090, and SP1 6.8.1. The gateway returned real model content with `proof_status=ready`; the proxy then returned `X-Zro-Verification: verified`. This is controlled PoC evidence, not a production guarantee that model data cannot remain in GPU memory, drivers, swap, crash dumps, or hardware.
 
 For the first zero-retention experiment, keep SGLang conservative: use `stream=false`, disable prefix/Radix cache, do not enable LMCache or other external KV cache, avoid session-shared caches, and do not log request or response bodies. These settings reduce reuse and persistence paths; they do not prove that GPU memory or every driver-level buffer has been erased.
 

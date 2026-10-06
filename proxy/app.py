@@ -20,6 +20,9 @@ def create_proxy_app(
 ) -> FastAPI:
     """Create a fail-closed proxy that verifies before releasing response data."""
     base_url = upstream_url or os.environ.get("ZRO_UPSTREAM_URL", "http://127.0.0.1:8000")
+    upstream_timeout = float(os.environ.get("ZRO_UPSTREAM_TIMEOUT_SECONDS", "900"))
+    if upstream_timeout <= 0:
+        raise ValueError("ZRO_UPSTREAM_TIMEOUT_SECONDS must be positive")
     trusted_digests = dict(trusted or {
         "model_manifest_digest": os.environ.get("ZRO_TRUSTED_MODEL_DIGEST", "sha256:model"),
         "runtime_manifest_digest": os.environ.get("ZRO_TRUSTED_RUNTIME_DIGEST", "sha256:runtime"),
@@ -44,15 +47,21 @@ def create_proxy_app(
         client = upstream_client
         owns_client = client is None
         if client is None:
-            client = httpx.AsyncClient(base_url=base_url)
+            client = httpx.AsyncClient(base_url=base_url, timeout=upstream_timeout, trust_env=False)
         try:
-            upstream_response = await client.post("/v1/chat/completions", json=payload, headers={"X-Zro-Nonce": nonce})
+            try:
+                upstream_response = await client.post("/v1/chat/completions", json=payload, headers={"X-Zro-Nonce": nonce})
+            except httpx.HTTPError as error:
+                raise HTTPException(status_code=503, detail="Upstream inference request unavailable") from error
             if upstream_response.status_code != 200:
                 raise HTTPException(status_code=upstream_response.status_code, detail="Upstream inference request failed")
             proof_uri = upstream_response.headers.get("x-zro-proof-uri")
             if not proof_uri:
                 raise HTTPException(status_code=502, detail="Missing proof URI")
-            bundle_response = await client.get(proof_uri)
+            try:
+                bundle_response = await client.get(proof_uri)
+            except httpx.HTTPError as error:
+                raise HTTPException(status_code=503, detail="Attestation bundle unavailable") from error
             if bundle_response.status_code != 200:
                 raise HTTPException(status_code=502, detail="Attestation bundle unavailable")
             bundle = bundle_response.json()

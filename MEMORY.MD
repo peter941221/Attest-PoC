@@ -53,3 +53,7 @@ Added `inference_service/sglang_client.py` and an SGLang-selectable path in `inf
 ## 2026-10-06 - SGLang integration validation
 
 The SGLang-selectable gateway path now preserves the real upstream chat-completion JSON and attaches the existing attestation bundle to that response. The ASGI integration suite passed 35 tests in total. This validates the adapter contract without claiming that a real GPU-backed SGLang server was available in the current test environment.
+
+## 2026-10-06 - Real SGLang and SP1 path
+
+SGLang 0.5.19 served a real Qwen2.5-0.5B-Instruct response; the Python gateway returned HTTP 200 with `X-Zro-Proof-System: sp1` and `X-Zro-Proof-Status: ready`; the fail-closed proxy independently verified the SP1 6.8.1 bundle and returned HTTP 200 with `X-Zro-Verification: verified`. The first proxy attempt failed because HTTPX inherited the Windows Clash proxy and defaulted to a five-second timeout. `proxy/app.py` now uses `trust_env=False`, configurable `ZRO_UPSTREAM_TIMEOUT_SECONDS` (default 900), and explicit 503 handling for upstream HTTP errors. The successful proxy request completed in 58.52 seconds. This remains a controlled PoC: SP1 proves supplied policy fields, not truthful collection or hardware-level zero retention.

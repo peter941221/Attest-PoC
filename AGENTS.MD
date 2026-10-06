@@ -60,8 +60,8 @@ The current milestone uses FastAPI, Uvicorn, HTTPX, and SP1 v6.8.1. SP1 proving 
 
 ## Runtime Blocker
 - The bridge is tested with a fake CLI and rejects backend false-positives for observed violations.
-- The real WSL SP1 host command timed out after 300 seconds in both debug and release invocation from the Python bridge.
-- P8 is complete only when the acceptance script reports `ACCEPTANCE: PASS`; the current verified run includes real `SP1_READY`, real `SP1_REJECTED`, and Docker runtime evidence.
+- The release WSL SP1 host command now succeeds from Python; a real safe bundle returned `proof_status=ready` on 2026-10-06.
+- P8 is complete only when the acceptance script reports `ACCEPTANCE: PASS`; the real SGLang-to-proxy path is verified separately, while Docker status remains an environment prerequisite.
 
 ## Final Acceptance
 - `scripts/run_acceptance.py` is the one-command P8 acceptance entrypoint.
@@ -74,3 +74,6 @@ The current milestone uses FastAPI, Uvicorn, HTTPX, and SP1 v6.8.1. SP1 proving 
 - Configure `ZRO_SGLANG_URL`, `ZRO_SGLANG_MODEL`, and `ZRO_SGLANG_TIMEOUT_SECONDS`.
 - The gateway calls SGLang non-streaming, preserves the returned chat-completion JSON, and creates the attestation for that same request session.
 - Keep prefix/Radix cache, HiCache, LMCache, and request/response body logging disabled for the first retention experiment. These are operational assumptions, not cryptographic guarantees.
+- On RTX 5090 / compute capability 12.0, use CUDA 13.0 plus Torch-native attention and disable FlashInfer-backed paths; the system CUDA compiler may otherwise fail on `compute_120a`.
+- WSL2 may emit a localhost proxy warning; unset proxy variables inside the SGLang launch shell. Windows HTTP clients must use `trust_env=False` for loopback calls, or Clash can intercept `127.0.0.1` and cause misleading timeout/502 failures.
+- Real SP1 proving is synchronous and measured at roughly 40 seconds for the small Qwen request in this environment; set `ZRO_UPSTREAM_TIMEOUT_SECONDS` to a value such as `900` on the proxy.
