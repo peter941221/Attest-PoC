@@ -31,3 +31,17 @@ Added the external-audit-to-SP1 demo and integration tests. The bridge passes on
 ## 2026-10-06 - Real external-to-SP1 runtime result
 
 The external-audit bridge and its tests pass with a fake CLI. Two attempts to run the real WSL SP1 host command through the bridge exceeded the adapter's 300-second timeout, once with `--release` and once with the debug profile. This is recorded as an unresolved runtime-performance/environment blocker, not as a successful end-to-end result.
+
+## 2026-10-06 - Final acceptance entrypoint
+
+Added `scripts/run_acceptance.py`, which orchestrates the full P8 flow: 33 Python tests, independent audit matrix, real SP1 safe/violation modes, and Docker runtime boundary checks. The release SP1 binary and Docker Linux engine are now available in the local environment for final execution.
+
+## 2026-10-06 - P8 acceptance completed
+
+Final command: `python scripts/run_acceptance.py`.
+
+Observed result: `ACCEPTANCE: PASS`.
+
+Evidence: 33 Python tests passed; the external audit matrix classified safe as PASS and disk/egress/logging as REJECT; the real release SP1 host produced `SP1_READY` for safe evidence and `SP1_REJECTED` for all three violation classes; Docker runtime reported UID 100, failed root filesystem write, and successful `/tmp` tmpfs write.
+
+The prior 300-second timeout applied to invoking `cargo run` through the bridge. The final acceptance uses the already-built release host binary directly through WSL, avoiding repeated Cargo startup and compilation.

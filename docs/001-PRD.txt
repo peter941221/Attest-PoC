@@ -1614,3 +1614,24 @@ Client -> Python proxy -> bundle/proof mismatch
                          v
                       阻断响应
 ```
+
+## 19.8 Final acceptance evidence (2026-10-06)
+
+The P1-P8 acceptance flow is complete in the controlled local environment.
+
+```text
++------+--------------------------------------+---------------------------------------------+
+| 编号 | 完成条件                             | 实际证据                                    |
++------+--------------------------------------+---------------------------------------------+
+| P1   | Python 生成版本化 AuditInput        | 33 个 Python 测试通过                        |
+| P2   | SP1 guest 策略判断                  | safe ready；disk/egress/logging rejected    |
+| P3   | ProofBundle / public values         | real release SP1 bundle generated           |
+| P4   | Python 调用 Rust SP1 verifier       | SP1 host/verifier path passed               |
+| P5   | nonce / commitment / expiry 校验    | protocol and proxy negative tests passed    |
+| P6   | 独立 audit harness                  | four-mode external observer matrix passed   |
+| P7   | Docker read-only/tmpfs               | UID 100; root write false; tmp write true   |
+| P8   | 最终 Demo 可重复执行                 | `ACCEPTANCE: PASS`                           |
++------+--------------------------------------+---------------------------------------------+
+```
+
+The result is a controlled-environment PoC, not a production guarantee of zero retention against a malicious root administrator, compromised collector, swap, crash dumps, GPU memory, or hardware vulnerabilities.

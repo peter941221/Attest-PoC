@@ -61,4 +61,10 @@ The current milestone uses FastAPI, Uvicorn, HTTPX, and SP1 v6.8.1. SP1 proving 
 ## Runtime Blocker
 - The bridge is tested with a fake CLI and rejects backend false-positives for observed violations.
 - The real WSL SP1 host command timed out after 300 seconds in both debug and release invocation from the Python bridge.
-- Do not mark P8 complete until a real safe case returns `SP1_READY` within an agreed runtime budget and a real violation returns `SP1_REJECTED`.
+- P8 is complete only when the acceptance script reports `ACCEPTANCE: PASS`; the current verified run includes real `SP1_READY`, real `SP1_REJECTED`, and Docker runtime evidence.
+
+## Final Acceptance
+- `scripts/run_acceptance.py` is the one-command P8 acceptance entrypoint.
+- It derives the release SP1 host command on Windows through WSL when `ZRO_SP1_PROOF_COMMAND` is not set.
+- It treats missing binaries, unavailable Docker, test failures, SP1 false acceptance, and runtime errors as non-passing results.
+

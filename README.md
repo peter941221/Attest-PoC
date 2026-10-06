@@ -115,3 +115,29 @@ python scripts/run_sp1_external_demo.py disk
 The safe case must print `SP1_READY`. The disk, egress, and logging cases must print `SP1_REJECTED`. Without the command variable the script exits with `2`, because no proof backend is configured.
 
 The external-audit-to-SP1 bridge has a second fail-closed guard: if external evidence contains a policy violation but a misconfigured backend returns `ready`, the Python demo rejects that result instead of releasing it. A real SP1 CLI run is still required for the final acceptance evidence; the current WSL invocation exceeded 300 seconds.
+
+## Final Acceptance Demo
+
+Once the release SP1 host binary exists and Docker Desktop's Linux engine is running, execute the complete P8 acceptance flow with one command:
+
+```text
+python scripts/run_acceptance.py
+```
+
+The command runs the Python suite, the independent observer matrix, real SP1 safe and violation cases, and the Docker non-root/read-only/tmpfs check. It prints `ACCEPTANCE: PASS` only when every stage succeeds.
+
+## Verified Acceptance Result
+
+The complete flow is now executable with:
+
+```text
+python scripts/run_acceptance.py
+```
+
+The verified run returned:
+
+```text
+ACCEPTANCE: PASS
+```
+
+This result covers the Python tests, independent external audit matrix, real release SP1 safe/violation paths, and Docker non-root/read-only/tmpfs runtime checks. It is a controlled-environment PoC result, not a production zero-retention guarantee.
