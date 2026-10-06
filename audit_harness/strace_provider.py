@@ -183,6 +183,7 @@ class StraceMetadataProvider:
                 sequence_end=len(evidence.events),
                 dropped_reasons=("request_scope_unproven",),
                 coverage_scope=("linux-request-v1",),
+                event_source="strace-diagnostic",
             ),
         )
 

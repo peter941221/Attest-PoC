@@ -155,3 +155,41 @@ strace 是 syscall tracing（系统调用跟踪）工具，适合确认“某个
 
 受控 strace runner 现在从 `-ff` trace 文件名提取被跟踪 PID 集合，并记录单调时间起止和事件序列长度；这证明了“由本次 runner 启动的进程树”这一诊断边界，但尚未证明所有内核事件都可见。
 `audit_harness/event_source.py` 和 `scripts/check_linux_event_sources.py` 提供 Linux audit/eBPF（内核事件源）可用性探针。探针只读检查工具和 tracefs（内核跟踪文件系统），不激活规则、不修改权限；权限不足会返回 unavailable，不会抛出未分类异常；可用性通过不等于已经完成采集。
+
+11. 这个系统到底有什么用
+
+它不是“证明机器绝对没有留下数据”的魔法工具。它的实际用途是把一次模型请求变成可审计的安全决策：
+
+```text
+请求进入
+   |
+   v
+独立 collector 观察约定范围
+   |
+   +-- 发现磁盘写入       -> 拒绝
+   +-- 发现未知网络连接   -> 拒绝
+   +-- 发现敏感日志        -> 拒绝
+   +-- 观察不完整/丢事件   -> 拒绝
+   +-- 范围内无违规且完整  -> 才允许进入证明流程
+```
+
+它适合的场景是：单租户模型服务、敏感请求处理、供应商需要提交可验证的审计摘要、网关必须在证据不足时拒绝释放响应。
+它不适合被描述成：硬件擦除证明、对恶意 root 的防护、GPU VRAM（显存）残留证明，或宿主机备份/崩溃转储不存在的证明。
+
+12. 基础知识
+
+Event source（事件源）是“事件从哪里来”。Linux audit 和 eBPF 可以从内核侧报告进程、文件和网络事件；strace 是用户态 syscall tracing（系统调用跟踪）工具，适合诊断受控子进程，但不天然保证高吞吐和零丢失。
+
+Collector（采集器）是独立于 inference service（推理服务）的记录程序。类比摄像头：推理服务是被观察的房间，collector 是房间外的记录员；服务自己说“我没有写盘”不应当被视为独立证据。
+
+PID tree（进程树）是父进程和它创建的子进程集合。只观察父进程而漏掉 worker、fork 子进程或 helper，就可能漏掉真正执行写盘/联网的进程，所以当前 collector 会拒绝未归属 PID。
+
+Heartbeat（心跳）是采集器周期性发出的“我还活着且仍在读取事件”的信号。没有心跳时，零事件不能解释为“没有违规”，也可能是 collector 已经挂死，因此 heartbeat timeout 必须进入不确定状态。
+
+Sequence（事件序列）是每个事件的递增编号。缺号可能代表 buffer overflow（缓冲区溢出）、读取失败或重放；本项目将 sequence gap、replay 和 overflow 都视为不可授权。
+
+Coverage envelope（覆盖封装）是把 request_id、PID 集合、时间边界、事件序列、丢失原因和 scope 放在一起的结构化记录。它解决的不是“收集更多日志”，而是回答“这些日志是否确实属于这次请求，而且中间有没有缺口”。
+
+Fail closed（失败即关闭）表示无法证明安全时拒绝响应。这个选择类似机场安检：扫描仪坏了不等于没有危险，而是停止放行；因此当前 WSL 没有 auditctl/bpftrace/可读 tracefs 时，系统保持 BLOCKED_OBSERVER。
+
+当前 `RequestCollector` 已实现的是协议和故障语义：PID 归属、重放、溢出、心跳超时都能被识别。它还不是内核事件源本身；必须接上真实 Linux audit/eBPF reader，才能开始验证真实系统调用覆盖。

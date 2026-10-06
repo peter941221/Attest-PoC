@@ -22,6 +22,9 @@ class CoverageEnvelope:
     sequence_end: int
     dropped_reasons: tuple[str, ...]
     coverage_scope: tuple[str, ...]
+    event_source: str = "unspecified"
+    heartbeat_count: int = 0
+    overflow_count: int = 0
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -34,6 +37,9 @@ class CoverageEnvelope:
             "sequence_end": self.sequence_end,
             "dropped_reasons": list(self.dropped_reasons),
             "coverage_scope": list(self.coverage_scope),
+            "event_source": self.event_source,
+            "heartbeat_count": self.heartbeat_count,
+            "overflow_count": self.overflow_count,
         }
 
 
@@ -66,6 +72,12 @@ class ObservedCompletion:
             raise ObservationError("Invalid observation event sequence")
         if coverage.dropped_reasons or coverage.coverage_scope != ("linux-request-v1",):
             raise ObservationError("Observation coverage scope is incomplete")
+        if not coverage.event_source or coverage.event_source == "unspecified":
+            raise ObservationError("Missing observation event source")
+        if type(coverage.heartbeat_count) is not int or coverage.heartbeat_count < 1:
+            raise ObservationError("Missing observation heartbeat")
+        if type(coverage.overflow_count) is not int or coverage.overflow_count != 0:
+            raise ObservationError("Observation event buffer overflow")
         counter_fields = ("persistent_disk_writes", "network_egress_total", "network_egress_allowed", "network_egress_violations")
         flag_fields = ("request_body_logged", "response_body_logged")
         if set(self.counters) != set(counter_fields + flag_fields):

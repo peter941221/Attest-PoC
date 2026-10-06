@@ -110,3 +110,7 @@ The strace provider emits a diagnostic envelope with `request_scope_unproven` an
 ## 2026-10-06 - Controlled PID ownership and event-source probe
 
 Extended the controlled strace runner to record the PID set represented by `-ff` trace files, monotonic start/end, and parsed event sequence length. Added a read-only Linux event-source probe for auditctl and bpftrace/tracefs; it never activates kernel rules or changes privileges. On 2026-10-06 both event sources were unavailable in WSL (`auditctl` absent; bpftrace or readable tracefs unavailable), so the probe returned structured status and exit 2. These are process-ownership and capability signals, not complete kernel observation evidence.
+
+## 2026-10-06 - Request collector failure semantics
+
+Added `audit_harness/request_collector.py` with bounded request-scoped collection semantics: owned PID tree, ordered event sequence, heartbeat, buffer capacity, request mismatch, replay, unowned process, clock regression, overflow, and heartbeat timeout. Added tests for accepted process ownership and fail-closed fault classification. This is an event-source-independent contract layer; it does not claim that Linux audit/eBPF is active.

@@ -36,7 +36,7 @@ class TestObserver:
                 "persistent_disk_writes": self.disk_writes, "network_egress_total": 1,
                 "network_egress_allowed": 1, "network_egress_violations": 0,
                 "request_body_logged": False, "response_body_logged": False,
-            }, CoverageEnvelope("observer-envelope-v1", "request-id", (100,), 1.0, 2.0, 0, 1, (), ("linux-request-v1",)))
+            }, CoverageEnvelope("observer-envelope-v1", "request-id", (100,), 1.0, 2.0, 0, 1, (), ("linux-request-v1",), "test-event-source", 1, 0))
         finally:
             self.active -= 1
 

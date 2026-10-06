@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from audit_harness.linux_feasibility import assess_linux_observation
 from audit_harness.event_source import EventSourceStatus
 from audit_harness.provider import CoverageEnvelope, ObservedCompletion, ObservationError
+from audit_harness.request_collector import CollectorEvent, RequestCollector
 from audit_harness.strace_provider import StraceMetadataProvider, parse_trace
 from audit_harness.strace_runner import run_strace_command
 from inference_service.app import create_app
@@ -126,7 +127,7 @@ class ObservationTests(unittest.TestCase):
             True,
             0,
             COUNTERS,
-            CoverageEnvelope("observer-envelope-v1", "request-id", (100,), 1.0, 2.0, 0, 3, (), ("linux-request-v1",)),
+            CoverageEnvelope("observer-envelope-v1", "request-id", (100,), 1.0, 2.0, 0, 3, (), ("linux-request-v1",), "test-event-source", 1, 0),
         )
 
     def test_complete_bound_observation_is_accepted(self):
@@ -209,6 +210,31 @@ class ObservationTests(unittest.TestCase):
     def test_event_source_status_is_explicit(self):
         status = EventSourceStatus("linux-audit", False, False, "not installed")
         self.assertEqual(status.as_dict()["permissioned"], False)
+
+    def test_request_collector_accepts_owned_process_tree(self):
+        collector = RequestCollector("request-id", 100)
+        collector.start(1.0)
+        collector.heartbeat(1.1)
+        collector.ingest(CollectorEvent("request-id", 0, 100, "request_start", 1.2))
+        collector.add_child(100, 101, 1.3)
+        collector.heartbeat(1.4)
+        envelope = collector.finalize(1.5)
+        self.assertEqual(envelope.tracee_pid_set, (100, 101))
+        self.assertEqual(envelope.dropped_reasons, ())
+        self.assertEqual(envelope.heartbeat_count, 2)
+
+    def test_request_collector_rejects_replay_overflow_and_heartbeat_timeout(self):
+        collector = RequestCollector("request-id", 100, capacity=1, heartbeat_timeout=1.0)
+        collector.start(1.0)
+        collector.heartbeat(1.1)
+        collector.ingest(CollectorEvent("request-id", 0, 100, "request_start", 1.2))
+        collector.ingest(CollectorEvent("request-id", 0, 100, "replay", 1.3))
+        collector.ingest(CollectorEvent("request-id", 1, 100, "overflow", 1.4))
+        envelope = collector.finalize(3.0)
+        self.assertIn("sequence_gap_or_replay", envelope.dropped_reasons)
+        self.assertIn("buffer_overflow", envelope.dropped_reasons)
+        self.assertIn("heartbeat_timeout", envelope.dropped_reasons)
+        self.assertEqual(envelope.overflow_count, 1)
 
     def test_strace_provider_never_promotes_clean_metadata_to_complete(self):
         with tempfile.TemporaryDirectory() as directory:
