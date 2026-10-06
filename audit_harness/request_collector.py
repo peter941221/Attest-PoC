@@ -63,6 +63,10 @@ class RequestCollector:
         self._pids.add(child_pid)
         self.ingest(CollectorEvent(self.request_id, self._next_sequence, child_pid, "process_start", time.monotonic() if monotonic_time is None else monotonic_time, parent_pid))
 
+    def add_reader_failure(self, reason: str) -> None:
+        if reason:
+            self._dropped_reasons.add(reason)
+
     def ingest(self, event: CollectorEvent) -> None:
         if self._started_at is None or self._finalized:
             self._dropped_reasons.add("event_outside_request")

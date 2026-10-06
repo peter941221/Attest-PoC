@@ -193,3 +193,38 @@ Coverage envelope（覆盖封装）是把 request_id、PID 集合、时间边界
 Fail closed（失败即关闭）表示无法证明安全时拒绝响应。这个选择类似机场安检：扫描仪坏了不等于没有危险，而是停止放行；因此当前 WSL 没有 auditctl/bpftrace/可读 tracefs 时，系统保持 BLOCKED_OBSERVER。
 
 当前 `RequestCollector` 已实现的是协议和故障语义：PID 归属、重放、溢出、心跳超时都能被识别。它还不是内核事件源本身；必须接上真实 Linux audit/eBPF reader，才能开始验证真实系统调用覆盖。
+
+`audit_harness/event_reader.py` 现在提供了有界 NDJSON（每行一个 JSON 事件）适配器：限制单行大小和事件数量，拒绝 malformed event（格式错误事件），并把 reader failure（读取器失败）写入 envelope。`scripts/run_collector_fault_matrix.py` 已覆盖 safe、disk、network、logging、timeout、collector-stop、replay 七类语义；其中 disk/network/logging 是策略事件，coverage 仍然可以完整，timeout/stop/replay 必须标记不完整。
+
+13. 客户如何相信
+
+客户不应只相信供应商的一句“我们没有保存数据”，而应验证一条证据链：
+
+```text
+客户请求
+  |
+  v
+request_id / request_digest
+  |
+  v
+独立 collector 产生 coverage envelope
+  |
+  +--> 事件源版本和能力
+  +--> PID 集合和边界时间
+  +--> 事件序列和 dropped_events
+  +--> counters 与 response_digest
+  |
+  v
+客户侧 verifier / SP1 verifier
+  |
+  +--> 合法且完整：接受
+  +--> 缺失、错配、未知：拒绝
+```
+
+信任分成三层：
+
+1. 可数学验证层：请求摘要、响应摘要、审计字段、SP1 public commitment（公开承诺）和 verifier 结果。客户可以拿到 bundle 后离线重算。
+2. 可审计运行层：collector 的版本、事件源能力、PID 集合、心跳、序列和故障记录。客户可以检查是否存在缺口，而不是只看最终的“safe”字符串。
+3. 信任边界层：宿主 root、内核、GPU、固件、swap、备份和物理硬件。若客户的威胁模型包含这些对象，必须引入更高等级的 TEE（可信执行环境）、远程证明或硬件/平台审计；本 PoC 不应声称已经解决。
+
+客户验收的最低要求是：拿到版本化协议、公开 verifier、原始 envelope 摘要、负面测试结果和明确的未覆盖范围；任何 collector crash、事件溢出、心跳超时或 request/response mismatch 都必须自动拒绝，而不是由运营人员解释后放行。

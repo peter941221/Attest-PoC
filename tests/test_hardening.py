@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 
 from audit_harness.linux_feasibility import assess_linux_observation
 from audit_harness.event_source import EventSourceStatus
+from audit_harness.event_reader import JsonEventReader
 from audit_harness.provider import CoverageEnvelope, ObservedCompletion, ObservationError
 from audit_harness.request_collector import CollectorEvent, RequestCollector
 from audit_harness.strace_provider import StraceMetadataProvider, parse_trace
@@ -235,6 +236,19 @@ class ObservationTests(unittest.TestCase):
         self.assertIn("buffer_overflow", envelope.dropped_reasons)
         self.assertIn("heartbeat_timeout", envelope.dropped_reasons)
         self.assertEqual(envelope.overflow_count, 1)
+
+    def test_json_event_reader_is_bounded_and_reports_malformed_input(self):
+        collector = RequestCollector("request-id", 100)
+        collector.start(1.0)
+        collector.heartbeat(1.1)
+        reader = JsonEventReader([
+            '{"request_id":"request-id","sequence":0,"pid":100,"kind":"request_start","monotonic_time":1.2}',
+            "not-json",
+        ], max_events=4)
+        stats = reader.ingest_into(collector)
+        envelope = collector.finalize(1.3)
+        self.assertEqual(stats.malformed_lines, 1)
+        self.assertIn("malformed_event", envelope.dropped_reasons)
 
     def test_strace_provider_never_promotes_clean_metadata_to_complete(self):
         with tempfile.TemporaryDirectory() as directory:

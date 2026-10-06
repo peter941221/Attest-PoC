@@ -114,3 +114,9 @@ Extended the controlled strace runner to record the PID set represented by `-ff`
 ## 2026-10-06 - Request collector failure semantics
 
 Added `audit_harness/request_collector.py` with bounded request-scoped collection semantics: owned PID tree, ordered event sequence, heartbeat, buffer capacity, request mismatch, replay, unowned process, clock regression, overflow, and heartbeat timeout. Added tests for accepted process ownership and fail-closed fault classification. This is an event-source-independent contract layer; it does not claim that Linux audit/eBPF is active.
+
+## 2026-10-06 - Event reader and customer trust model
+
+Added bounded `JsonEventReader` as the adapter boundary for a future audit/eBPF bridge. It rejects oversized/malformed events, limits event count, and reports reader failures into the collector envelope. Added a seven-case collector fault matrix script covering safe, disk, network, logging, timeout, collector-stop, and replay semantics. Documented the customer trust model: cryptographic binding is independently verifiable, runtime coverage is evidence-based, and host/kernel/GPU/backup trust remains an explicit boundary.
+
+The fault matrix now runs directly from both Windows and WSL after adding repository-root import setup. Safe/disk/network/logging preserve clean coverage semantics; timeout, collector-stop, and replay produce explicit dropped reasons.
