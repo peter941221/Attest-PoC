@@ -247,6 +247,8 @@ python scripts/verify_release_manifest.py \
 
 这些边界必须出现在客户合同、部署手册和 release manifest 的 known limitations 中，而不是藏在实现细节里。
 
-2026-10-07 v0.5 更新：012-Syscall-Returns-and-Customer-Verification.md 和两份 012 JSON 是最新证据。真实 syscall entry/return、描述符分类、14 场景/20 边界和 SP1 覆盖包承诺绑定已通过组件检查。200 次轻量 Unix 样本性能未通过；真实模型、完整 HTTP/SP1 故障、ring saturation、正式客户密钥和客户独立验证仍缺少验收。旧 0.4 strict proof 不再被 0.5 客户端接受。生产状态保持 BLOCKED，不把组件 PASS 当作生产 PASS。
+2026-10-07 v0.5 更新：012-Syscall-Returns-and-Customer-Verification.md 和两份 012 JSON 记录初次 v0.5 组件证据。真实 syscall entry/return、描述符分类、14 场景/20 边界和 SP1 覆盖包承诺绑定已通过组件检查。200 次轻量 Unix 样本性能未通过；真实模型、完整 HTTP/SP1 故障、ring saturation、正式客户密钥和客户独立验证仍缺少验收。旧 0.4 strict proof 不再被 0.5 客户端接受。生产状态保持 BLOCKED，不把组件 PASS 当作生产 PASS。
 
 最终更新见 013-Heartbeat-and-Offline-Request-Identity.md：15 个原生组件场景、迟到心跳超时保留、同连接心跳排空、客户 expected-nonce 和最新真实 SP1 绑定通过；轻量样本性能仍 FAIL（p99 +1681.60%，单核 CPU 7.96%），生产保持 BLOCKED。
+
+2026-10-07 真实模型前提检查：014-Controlled-Model-Runtime-Readiness.md 与 014 JSON 记录启动阻塞。SGLang 默认 HTTP/TCP 初始化与当前 AF_UNIX-only 配置冲突；原生受限进程执行固定版本的默认端口辅助函数得到 EAFNOSUPPORT。未执行模型推理，未放宽权限。独立回环网络只作为待授权建议；013 仍是最新内核观察与 SP1 组件证据，生产保持 BLOCKED。

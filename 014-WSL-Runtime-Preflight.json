@@ -1,0 +1,95 @@
+{
+  "acceptance_level": "prerequisites-only",
+  "blocking_reasons": [
+    "NATIVE_MODEL_EXECUTION_NOT_VALIDATED",
+    "WSL_IS_NOT_PRODUCTION_HOST",
+    "SGLANG_HTTP_CALLS_HAVE_NO_UDS_ARGUMENT",
+    "SGLANG_TCP_BOOTSTRAP_DETECTED"
+  ],
+  "inference_executed": false,
+  "kernel_release": "6.6.87.2-microsoft-standard-WSL2",
+  "model_layout_present": true,
+  "packages": {
+    "fastapi": "0.121.3",
+    "httpx": "0.28.1",
+    "pyzmq": "27.2.0",
+    "sglang": "0.5.19",
+    "torch": "2.13.0",
+    "transformers": "5.5.4",
+    "uvicorn": "0.52.4"
+  },
+  "production_usable": false,
+  "python_version": "3.12.3",
+  "report_version": "controlled-runtime-preflight-v1",
+  "sglang_source": {
+    "errors": [],
+    "files": {
+      "srt/distributed/bootstrap.py": {
+        "sha256": "sha256:f94573e00d4810dd2bf178fe62c449bccce112292d65a1e8bb3dbf9a3bc96065",
+        "size_bytes": 12637
+      },
+      "srt/entrypoints/http_server.py": {
+        "sha256": "sha256:d8cc81f8d9866957dd4c0aa59917afa3d4d7d0e28eefaff0a9800157ed068a43",
+        "size_bytes": 106024
+      },
+      "srt/server_args.py": {
+        "sha256": "sha256:204fe57ba81acc25b7badcabf3b4b741021767c91f1d64e0df949cb175464b7c",
+        "size_bytes": 187623
+      },
+      "srt/utils/network.py": {
+        "sha256": "sha256:e5fa85f769b8d4cdfaddebf8944e4a1bdb92f11a8e2cdf62d2af58ba56906ae1",
+        "size_bytes": 20079
+      }
+    },
+    "inet_family_references": [
+      131,
+      135,
+      160,
+      179,
+      467
+    ],
+    "port_allocator_calls": [
+      4336
+    ],
+    "server_declares_uds": false,
+    "tcp_bootstrap_calls": [
+      190,
+      192
+    ],
+    "uvicorn_calls": [
+      {
+        "keywords": [
+          "host",
+          "port",
+          "root_path",
+          "log_level",
+          "timeout_keep_alive",
+          "timeout_worker_healthcheck",
+          "loop",
+          "workers",
+          "ssl_keyfile",
+          "ssl_certfile",
+          "ssl_ca_certs",
+          "ssl_keyfile_password"
+        ],
+        "line": 2727
+      },
+      {
+        "keywords": [
+          "host",
+          "port",
+          "root_path",
+          "log_level",
+          "timeout_keep_alive",
+          "loop",
+          "ssl_keyfile",
+          "ssl_certfile",
+          "ssl_ca_certs",
+          "ssl_keyfile_password"
+        ],
+        "line": 2673
+      }
+    ]
+  },
+  "status": "BLOCKED"
+}

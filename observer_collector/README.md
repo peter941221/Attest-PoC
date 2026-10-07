@@ -126,3 +126,5 @@ bash observer_collector/build.sh
 ```
 
 The real attach attempt returns `EPERM` from `bpf_object__probe_loading`. The collector reports `OBSERVER_UNAVAILABLE` and does not emit an envelope. This is the correct fail-closed result, but it is not production kernel-observation acceptance. Final acceptance requires a dedicated Ubuntu 24.04 host with the required BPF permissions and the Linux integration matrix.
+
+2026-10-07 native update: 013 records successful real kernel component coverage, not a complete production deployment. 014-Controlled-Model-Runtime-Readiness.md records the real-model startup blocker. A non-root, zero-capability worker-profile probe confirms AF_UNIX and denies AF_INET/AF_INET6; the installed SGLang default port helper fails under that profile. Effective systemd properties are read while the process is alive. The experiment stopped only its own unit and released the shared lock. The collector remains AF_UNIX-only; the proposed private-loopback alternative needs explicit security-boundary approval.

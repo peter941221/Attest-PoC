@@ -140,6 +140,8 @@ python scripts/run_production_acceptance.py --report production-acceptance.json
 
 On Windows or WSL2 without BPF load permission it intentionally reports `PRODUCTION_ACCEPTANCE: BLOCKED` or `FAIL`; it never converts a build-only result into a production pass.
 
-2026-10-07 v0.5 更新：012-Syscall-Returns-and-Customer-Verification.md 和两份 012 JSON 是最新证据。真实 syscall entry/return、描述符分类、14 场景/20 边界和 SP1 覆盖包承诺绑定已通过组件检查。200 次轻量 Unix 样本性能未通过；真实模型、完整 HTTP/SP1 故障、ring saturation、正式客户密钥和客户独立验证仍缺少验收。旧 0.4 strict proof 不再被 0.5 客户端接受。生产状态保持 BLOCKED，不把组件 PASS 当作生产 PASS。
+2026-10-07 v0.5 更新：012-Syscall-Returns-and-Customer-Verification.md 和两份 012 JSON 记录初次 v0.5 组件证据。真实 syscall entry/return、描述符分类、14 场景/20 边界和 SP1 覆盖包承诺绑定已通过组件检查。200 次轻量 Unix 样本性能未通过；真实模型、完整 HTTP/SP1 故障、ring saturation、正式客户密钥和客户独立验证仍缺少验收。旧 0.4 strict proof 不再被 0.5 客户端接受。生产状态保持 BLOCKED，不把组件 PASS 当作生产 PASS。
 
 最终更新见 013-Heartbeat-and-Offline-Request-Identity.md：15 个原生组件场景、迟到心跳超时保留、同连接心跳排空、客户 expected-nonce 和最新真实 SP1 绑定通过；轻量样本性能仍 FAIL（p99 +1681.60%，单核 CPU 7.96%），生产保持 BLOCKED。
+
+2026-10-07 runtime prerequisite update: 014-Controlled-Model-Runtime-Readiness.md and 014-Machine2-Runtime-Preflight.json record a limited isolation probe, not PRODUCTION_ACCEPTANCE. The SGLang default TCP/HTTP path is incompatible with the unchanged AF_UNIX-only worker profile. Real inference did not run; model dependencies and project files remain unprepared in the checked environment. Private-loopback isolation awaits explicit approval. Full HTTP/SP1 faults, real-model performance, formal keys and independent customer verification remain mandatory.

@@ -243,6 +243,8 @@ SGLang references:
 
 ## v0.5 Native Components and Offline Delivery
 
+Controlled real-model startup is blocked by a measured runtime conflict. See 014-Controlled-Model-Runtime-Readiness.md and 014-Machine2-Runtime-Preflight.json. The current SGLang default HTTP/TCP bootstrap does not fit the approved AF_UNIX-only worker profile: its pinned default port helper fails with EAFNOSUPPORT on the native host. No model inference ran and no permissions were widened. scripts/check_controlled_runtime.py separates metadata inventory from a limited sandbox probe; neither is production acceptance. A private-loopback design is proposed for explicit approval, not deployed.
+
 See 012-Syscall-Returns-and-Customer-Verification.md for What/Why/How and 013-Heartbeat-and-Offline-Request-Identity.md for the final results. Machine2 passed fifteen real kernel component scenarios and twenty repeated request boundaries. The new 128-byte x86_64 ABI pairs syscall entry/return, counts actual successful bytes, distinguishes Unix IPC from file retention, and rejects pending/cross-boundary mutation uncertainty. Strict requires kernel-inflight-v2 and linux-syscall-v2.
 
 Real SP1 proving/verification binds the native envelope fingerprint; both simple substitution and substitution with recomputed outer digests fail. Evidence: 013-Machine2-Heartbeat-Boundary-Matrix.json and 013-SP1-Coverage-Binding.json; 012 remains historical. Test model/runtime digests in this component proof are placeholders, not evidence of real model execution.
