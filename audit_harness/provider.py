@@ -6,6 +6,7 @@ from typing import Any, Awaitable, Callable, Protocol
 
 from zro_attest.canonical import response_commitment
 from zro_attest.audit_v5 import validate_digest
+from zro_attest.network_isolation import validate_network_isolation
 
 
 class ObservationError(RuntimeError):
@@ -45,9 +46,10 @@ class CoverageEnvelope:
     baseline_event_counts: tuple[tuple[str, int], ...] = ()
     syscall_abi_version: str = ""
     pending_mutations_at_end: int = -1
+    network_isolation: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, object]:
-        return {
+        value = {
             "observer_version": self.observer_version,
             "request_id": self.request_id,
             "tracee_pid_set": list(self.tracee_pid_set),
@@ -80,6 +82,9 @@ class CoverageEnvelope:
             "syscall_abi_version": self.syscall_abi_version,
             "pending_mutations_at_end": self.pending_mutations_at_end,
         }
+        if self.network_isolation is not None:
+            value["network_isolation"] = self.network_isolation
+        return value
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> "CoverageEnvelope":
@@ -125,6 +130,7 @@ class CoverageEnvelope:
             baseline_event_counts=tuple(sorted(baseline_counts.items())),
             syscall_abi_version=value.get("syscall_abi_version", ""),
             pending_mutations_at_end=value.get("pending_mutations_at_end", -1),
+            network_isolation=value.get("network_isolation"),
         )
 
 
@@ -175,8 +181,12 @@ class ObservedCompletion:
                 raise ObservationError("Invalid production observer identity")
             if coverage.boundary_barrier_version != "kernel-inflight-v2" or type(coverage.boundary_inflight) is not int or coverage.boundary_inflight != 0 or coverage.boundary_drain_complete is not True:
                 raise ObservationError("Incomplete kernel request boundary")
-            if coverage.syscall_abi_version != "linux-syscall-v2" or type(coverage.pending_mutations_at_end) is not int or coverage.pending_mutations_at_end != 0:
+            if coverage.syscall_abi_version != "linux-syscall-v3" or type(coverage.pending_mutations_at_end) is not int or coverage.pending_mutations_at_end != 0:
                 raise ObservationError("Incomplete syscall return coverage")
+            try:
+                validate_network_isolation(coverage.network_isolation)
+            except ValueError as error:
+                raise ObservationError("Incomplete private network isolation") from error
             if type(coverage.baseline_sequence_end) is not int or coverage.baseline_sequence_end < 0 or any(type(key) is not str or type(count) is not int or count < 0 for key, count in coverage.baseline_event_counts):
                 raise ObservationError("Invalid baseline event coverage")
             if coverage.event_source != "ebpf-co-re" or not coverage.collector_version or not coverage.kernel_release or not coverage.btf_fingerprint:

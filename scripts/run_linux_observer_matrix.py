@@ -23,7 +23,7 @@ from audit_harness.rpc import read_frame, write_frame
 from audit_harness.rpc_provider import UnixCollectorProvider
 from zro_attest.canonical import response_commitment
 
-CASE_EXPECTATIONS = {"safe": "PASS", "fork": "PASS", "thread": "PASS", "partialipc": "PASS", "disk": "POLICY_REJECTED", "writev": "POLICY_REJECTED", "pwrite": "POLICY_REJECTED", "rename": "POLICY_REJECTED", "unlink": "POLICY_REJECTED", "failedwrite": "POLICY_REJECTED", "egress": "POLICY_REJECTED", "logging": "POLICY_REJECTED", "slow-recovered": "OBSERVATION_UNKNOWN", "overflow": "OBSERVATION_UNKNOWN", "slow": "OBSERVATION_UNKNOWN"}
+CASE_EXPECTATIONS = {"safe": "PASS", "fork": "PASS", "thread": "PASS", "partialipc": "PASS", "loopback": "PASS", "loopback-v6": "PASS", "disk": "POLICY_REJECTED", "writev": "POLICY_REJECTED", "pwrite": "POLICY_REJECTED", "rename": "POLICY_REJECTED", "unlink": "POLICY_REJECTED", "failedwrite": "POLICY_REJECTED", "egress": "POLICY_REJECTED", "lan-egress": "POLICY_REJECTED", "logging": "POLICY_REJECTED", "slow-recovered": "OBSERVATION_UNKNOWN", "overflow": "OBSERVATION_UNKNOWN", "slow": "OBSERVATION_UNKNOWN"}
 
 
 async def exchange(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, value: dict[str, Any]) -> dict[str, Any]:
@@ -100,6 +100,7 @@ def validate_case(coverage_value: dict[str, Any], body: dict[str, Any], request_
     policy_event = counters["persistent_disk_writes"] > 0 or counters["network_egress_violations"] > 0 or counters["request_body_logged"] or counters["response_body_logged"]
     metadata = {"event_counts": counts, "dropped_reasons": [], "dropped_events": 0, "sequence_gap_count": 0, "sequence_start": coverage.sequence_start, "sequence_end": coverage.sequence_end, "worker_pid": coverage.worker_pid, "worker_generation": coverage.worker_generation, "tracee_pid_set": list(coverage.tracee_pid_set), "observer_version": coverage.observer_version, "event_source": coverage.event_source, "heartbeat_count": coverage.heartbeat_count, "btf_fingerprint": coverage.btf_fingerprint}
     metadata.update(boundary_barrier_version=coverage.boundary_barrier_version, boundary_inflight=coverage.boundary_inflight, boundary_drain_complete=coverage.boundary_drain_complete, baseline_sequence_end=coverage.baseline_sequence_end, baseline_event_counts=dict(coverage.baseline_event_counts))
+    metadata["network_isolation"] = coverage.network_isolation
     return "POLICY_REJECTED" if policy_event else "PASS", metadata
 
 
@@ -138,6 +139,10 @@ async def run_case(socket_path: str, case: str, collector_digest: str, worker_so
         if not has_no_capabilities:
             status = "FAIL_WORKER_PRIVILEGE_ISOLATION"
         counts = metadata["event_counts"]
+        if case in {"egress", "lan-egress"} and (counts.get("external_connect", 0) == 0 or body.get("external_connect_errno") != 101):
+            status = "FAIL_EXTERNAL_NETWORK_ISOLATION"
+        if case in {"loopback", "loopback-v6"} and (body.get("loopback_round_trip") is not True or counts.get("successful_network_send_bytes", 0) < len(b"metadata-probe") or counts.get("external_connect", 0) != 0):
+            status = "FAIL_PRIVATE_LOOPBACK_COVERAGE"
         if case == "fork" and not (counts.get("process_fork", 0) > 0 and counts.get("process_exec", 0) > 0):
             status = "FAIL_FORK_COVERAGE"
         if case == "thread" and counts.get("file_open", 0) == 0:
@@ -187,7 +192,7 @@ async def run_matrix(socket_path: str, worker_socket: str | None) -> dict[str, A
         poisoned_status = await rpc(socket_path, {"operation": "status"})
         reasons = poisoned_status.get("status", {}).get("observer_errors", [])
         report["background_write_guard"] = {
-            "status": "PASS" if next_request["status"] == "OBSERVATION_UNKNOWN" and "background_activity" in reasons and poisoned_status.get("status", {}).get("production_usable") is False else "FAIL",
+            "status": "PASS" if validate_background_guard(next_request["status"], reasons, poisoned_status.get("status", {}).get("production_usable")) else "FAIL",
             "next_request_status": next_request["status"], "observer_errors": reasons,
             "production_usable_after_background_write": poisoned_status.get("status", {}).get("production_usable"),
         }
@@ -195,6 +200,10 @@ async def run_matrix(socket_path: str, worker_socket: str | None) -> dict[str, A
     guards_pass = all(report.get(guard, {}).get("status", "PASS") == "PASS" for guard in ("boundary_repetition", "background_write_guard"))
     report["status"] = "PASS" if components_pass and guards_pass else "FAIL"
     return report
+
+
+def validate_background_guard(next_request_status: str, reasons: list[str], production_usable: bool) -> bool:
+    return next_request_status == "OBSERVATION_UNKNOWN" and bool({"background_activity", "boundary_activity"}.intersection(reasons)) and production_usable is False
 
 
 def main() -> int:

@@ -1,0 +1,12 @@
+{
+  "python_executable": "/opt/zro-attest/venv/bin/python",
+  "model_path": "/opt/zro-attest/models/Qwen2.5-0.5B-Instruct",
+  "worker_socket": "/run/zro-attest/worker.sock",
+  "port": 30000,
+  "startup_timeout": 180,
+  "request_timeout": 120,
+  "environment": {
+    "CUDA_HOME": "/usr/local/cuda-13.0",
+    "FLASHINFER_CUDA_ARCH_LIST": "12.0f"
+  }
+}

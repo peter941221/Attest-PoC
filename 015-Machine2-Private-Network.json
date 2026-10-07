@@ -1,0 +1,109 @@
+{
+  "checked_runtime_candidate_paths": [
+    "/home/peter/.cache/pearl-fp8-tools/pyvenv.cfg",
+    "/home/peter/.cache/open-miner-build-venv/pyvenv.cfg",
+    "/home/peter/.cache/pearl-fp8-venv/pyvenv.cfg"
+  ],
+  "effective_profile": {
+    "ActiveState": "active",
+    "AmbientCapabilities": "",
+    "CapabilityBoundingSet": "",
+    "Group": "zro-gateway",
+    "MemoryDenyWriteExecute": "yes",
+    "NoNewPrivileges": "yes",
+    "PrivateNetwork": "yes",
+    "ProtectHome": "yes",
+    "ProtectSystem": "strict",
+    "RestrictAddressFamilies": "AF_INET AF_INET6 AF_UNIX",
+    "RestrictNamespaces": "yes",
+    "User": "zro-collector"
+  },
+  "headless_cli": true,
+  "host_namespace_inode": 4026531833,
+  "host_pathname_unix_access": true,
+  "inference_executed": false,
+  "installed_probe": "/opt/zro-attest-lab/015-20261007-105731",
+  "known_host_policy": "RejectPolicy",
+  "native_cuda_compiler": [
+    "nvcc: NVIDIA (R) Cuda compiler driver",
+    "Copyright (c) 2005-2025 NVIDIA Corporation",
+    "Built on Wed_Aug_20_01:58:59_PM_PDT_2025",
+    "Cuda compilation tools, release 13.0, V13.0.88",
+    "Build cuda_13.0.r13.0/compiler.36424714_0"
+  ],
+  "native_runtime_inventory": [
+    "7.0.0-31-generic",
+    "NVIDIA GeForce RTX 5090, 595.71.05, 114 MiB, 0 %",
+    "Filesystem      Size  Used Avail Use% Mounted on",
+    "/dev/nvme0n1p2  1.8T  625G  1.1T  36% /",
+    "/usr/local/cuda",
+    "/usr/local/cuda-12",
+    "/usr/local/cuda-12.8",
+    "/usr/local/cuda-13",
+    "/usr/local/cuda-13.0"
+  ],
+  "observed_at_utc": "2026-10-07T10:57:31.427833+00:00",
+  "probe": {
+    "acceptance_level": "network-sandbox-only",
+    "executable_write_denied": true,
+    "external_connect_denied": true,
+    "external_connect_errno": 101,
+    "inference_executed": false,
+    "loopback_connected": true,
+    "network_isolation": {
+      "host_namespace_inode": 4026531833,
+      "inherited_fds_closed": true,
+      "interfaces": [
+        "lo"
+      ],
+      "namespace_inode": 4026533216,
+      "non_loopback_routes": 0,
+      "version": "private-loopback-v1"
+    },
+    "pinned_sglang_port_allocator": {
+      "full_package_imported": false,
+      "helper_only": true,
+      "source_sha256": "sha256:e5fa85f769b8d4cdfaddebf8944e4a1bdb92f11a8e2cdf62d2af58ba56906ae1",
+      "succeeded": true
+    },
+    "production_usable": false,
+    "report_version": "private-network-probe-v1",
+    "status": "PASS",
+    "worker_zero_capabilities": true
+  },
+  "probe_files": {
+    "scripts/check_private_network.py": "sha256:afdadaac3f351b2c780c2c9ab490db96bb2cd47544174c95a0f510ec7a516907",
+    "zro_attest/network_isolation.py": "sha256:50e4b86dc28bf6044440502ed5c7061b8340f2036eab7e21838cd29f6a3c69f0"
+  },
+  "production_usable": false,
+  "report_version": "machine2-private-network-v1",
+  "requested_worker_profile": {
+    "AmbientCapabilities": "",
+    "CPUQuota": "100%",
+    "CapabilityBoundingSet": "",
+    "Group": "zro-gateway",
+    "KillMode": "control-group",
+    "LimitCORE": "0",
+    "LimitMEMLOCK": "64M",
+    "MemoryDenyWriteExecute": "true",
+    "MemoryMax": "256M",
+    "NoNewPrivileges": "true",
+    "PrivateNetwork": "true",
+    "PrivateTmp": "true",
+    "ProtectHome": "true",
+    "ProtectSystem": "strict",
+    "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6",
+    "RestrictNamespaces": "true",
+    "RuntimeDirectory": "zro-network-015-20261007-105731",
+    "RuntimeDirectoryMode": "0770",
+    "RuntimeMaxSec": "30s",
+    "TasksMax": "32",
+    "UMask": "0007",
+    "User": "zro-collector"
+  },
+  "sglang_network_source_sha256": "sha256:e5fa85f769b8d4cdfaddebf8944e4a1bdb92f11a8e2cdf62d2af58ba56906ae1",
+  "shared_lock_released": true,
+  "source_revision": "fc4f4ea6804085fc6224438c4d240680de6122ac",
+  "status": "PASS",
+  "unit_active_after_cleanup": "inactive"
+}

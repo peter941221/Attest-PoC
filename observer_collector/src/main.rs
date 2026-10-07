@@ -95,6 +95,7 @@ mod ebpf {
     use std::fs;
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::CommandExt;
     use std::path::Path;
@@ -114,6 +115,79 @@ mod ebpf {
         pid: u32,
         start_time: u64,
         generation: String,
+        network: NetworkIsolation,
+    }
+
+    #[derive(Clone)]
+    struct NetworkIsolation {
+        namespace_inode: u64,
+        host_namespace_inode: u64,
+    }
+
+    impl NetworkIsolation {
+        fn inspect() -> Result<Self, String> {
+            let host_namespace_inode = env::var("ZRO_HOST_NETNS_INODE")
+                .map_err(|_| "trusted ZRO_HOST_NETNS_INODE is required")?
+                .parse::<u64>()
+                .map_err(|_| "invalid host network namespace inode")?;
+            let namespace_inode = fs::metadata("/proc/self/ns/net")
+                .map_err(|error| error.to_string())?
+                .ino();
+            let isolation = Self {
+                namespace_inode,
+                host_namespace_inode,
+            };
+            isolation.validate()?;
+            Ok(isolation)
+        }
+
+        fn validate(&self) -> Result<(), String> {
+            if self.namespace_inode == 0
+                || self.host_namespace_inode == 0
+                || self.namespace_inode == self.host_namespace_inode
+            {
+                return Err("collector must run in a private network namespace".into());
+            }
+            if fs::metadata("/proc/self/ns/net")
+                .map_err(|error| error.to_string())?
+                .ino()
+                != self.namespace_inode
+            {
+                return Err("collector network namespace changed".into());
+            }
+            let devices =
+                fs::read_to_string("/proc/self/net/dev").map_err(|error| error.to_string())?;
+            let interfaces: Vec<&str> = devices
+                .lines()
+                .filter_map(|line| line.split_once(':').map(|(name, _)| name.trim()))
+                .collect();
+            if interfaces != ["lo"] {
+                return Err("private network has non-loopback interfaces".into());
+            }
+            for (path, header) in [
+                ("/proc/self/net/route", true),
+                ("/proc/self/net/ipv6_route", false),
+            ] {
+                let routes = fs::read_to_string(path).map_err(|error| error.to_string())?;
+                for line in routes.lines().skip(usize::from(header)) {
+                    let interface = if header {
+                        line.split_whitespace().next()
+                    } else {
+                        line.split_whitespace().last()
+                    };
+                    if interface.is_some_and(|name| name != "lo") {
+                        return Err("private network has a non-loopback route".into());
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn evidence(&self) -> Value {
+            json!({"version":"private-loopback-v1", "namespace_inode":self.namespace_inode,
+                "host_namespace_inode":self.host_namespace_inode, "interfaces":["lo"],
+                "non_loopback_routes":0, "inherited_fds_closed":true})
+        }
     }
 
     impl WorkerSupervisor {
@@ -121,6 +195,7 @@ mod ebpf {
             let Some(command_json) = env::var_os("ZRO_WORKER_COMMAND") else {
                 return Ok(None);
             };
+            let network = NetworkIsolation::inspect()?;
             let value: Value = serde_json::from_str(&command_json.to_string_lossy())
                 .map_err(|error| format!("invalid ZRO_WORKER_COMMAND: {error}"))?;
             let command = value
@@ -147,8 +222,22 @@ mod ebpf {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            for name in ["ZRO_WORKER_CONFIG", "ZRO_HOST_NETNS_INODE"] {
+                if let Some(value) = env::var_os(name) {
+                    process.env(name, value);
+                }
+            }
             unsafe {
                 process.pre_exec(|| {
+                    if libc::syscall(
+                        libc::SYS_close_range,
+                        3_u32,
+                        u32::MAX,
+                        libc::CLOSE_RANGE_CLOEXEC,
+                    ) != 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
                     if libc::prctl(
                         libc::PR_CAP_AMBIENT,
                         libc::PR_CAP_AMBIENT_CLEAR_ALL,
@@ -196,10 +285,14 @@ mod ebpf {
                 pid,
                 start_time,
                 generation,
+                network,
             })))
         }
 
         fn ready(&self) -> bool {
+            if self.network.validate().is_err() || !self.tree_is_isolated() {
+                return false;
+            }
             let mut descriptor = libc::pollfd {
                 fd: self.pidfd.as_raw_fd(),
                 events: libc::POLLIN,
@@ -217,6 +310,46 @@ mod ebpf {
                         .unwrap_or(false)
                 })
                 .unwrap_or(false)
+        }
+
+        fn tree_is_isolated(&self) -> bool {
+            let Ok(tasks) = owned_worker_tasks(self.pid) else {
+                return false;
+            };
+            for pid in tasks {
+                let metadata = match fs::metadata(format!("/proc/{pid}/ns/net")) {
+                    Ok(metadata) => metadata,
+                    Err(error) if pid != self.pid && error.kind() == io::ErrorKind::NotFound => {
+                        continue
+                    }
+                    Err(_) => return false,
+                };
+                if metadata.ino() != self.network.namespace_inode {
+                    return false;
+                }
+                let status = match fs::read_to_string(format!("/proc/{pid}/status")) {
+                    Ok(status) => status,
+                    Err(error) if pid != self.pid && error.kind() == io::ErrorKind::NotFound => {
+                        continue
+                    }
+                    Err(_) => return false,
+                };
+                for field in ["CapInh:", "CapPrm:", "CapEff:", "CapAmb:"] {
+                    if !status.lines().any(|line| {
+                        line.strip_prefix(field)
+                            .is_some_and(|value| u64::from_str_radix(value.trim(), 16) == Ok(0))
+                    }) {
+                        return false;
+                    }
+                }
+                if !status.lines().any(|line| {
+                    line.strip_prefix("NoNewPrivs:")
+                        .is_some_and(|value| value.trim() == "1")
+                }) {
+                    return false;
+                }
+            }
+            true
         }
     }
 
@@ -352,6 +485,8 @@ mod ebpf {
         origin_generation: u64,
         phase: u32,
         descriptor_kind: u32,
+        network_namespace_inode: u64,
+        socket_namespace_inode: u64,
     }
 
     struct ActiveRequest {
@@ -390,6 +525,7 @@ mod ebpf {
         baseline_event_counts: BTreeMap<String, u64>,
         baseline_lost_events: u64,
         syscall_entries: BTreeMap<(u32, u64), ObserverEvent>,
+        network_namespace_inode: u64,
     }
 
     impl RuntimeState {
@@ -412,6 +548,7 @@ mod ebpf {
                 baseline_event_counts: BTreeMap::new(),
                 baseline_lost_events: 0,
                 syscall_entries: BTreeMap::new(),
+                network_namespace_inode: 0,
             }
         }
 
@@ -494,6 +631,13 @@ mod ebpf {
         }
 
         fn record_event(&mut self, event: ObserverEvent) {
+            if event.network_namespace_inode != self.network_namespace_inode
+                || (event.descriptor_kind == 3
+                    && event.socket_namespace_inode != self.network_namespace_inode)
+            {
+                self.mark_failure("network_namespace_mismatch");
+                return;
+            }
             if event.reserved > 1 {
                 self.mark_failure("malformed_event");
                 return;
@@ -846,7 +990,7 @@ mod ebpf {
                 "worker_start_time": active.worker_start_time,
                 "worker_generation": active.worker_generation,
                 "baseline_sequence_end": self.baseline_next_sequence,
-                "syscall_abi_version": "linux-syscall-v2",
+                "syscall_abi_version": "linux-syscall-v3",
                 "baseline_event_counts": self.baseline_event_counts,
             }))
         }
@@ -937,6 +1081,12 @@ mod ebpf {
                 btf_fingerprint,
                 collector_binary_digest,
             )));
+            if let Some(worker) = &worker {
+                state
+                    .lock()
+                    .map_err(|_| "collector state poisoned")?
+                    .network_namespace_inode = worker.network.namespace_inode;
+            }
             let inflight_map_ref = object
                 .maps()
                 .find(|map| map.name() == "inflight")
@@ -1165,6 +1315,7 @@ mod ebpf {
 
         pub fn observer_ready(&self) -> bool {
             !self.stop.load(Ordering::Acquire)
+                && self.worker.as_ref().is_some_and(|worker| worker.ready())
                 && self
                     .state
                     .lock()
@@ -1175,7 +1326,7 @@ mod ebpf {
         pub fn identity(&self) -> Value {
             match self.state.lock() {
                 Ok(state) => {
-                    json!({"collector_binary_digest": state.collector_binary_digest, "btf_fingerprint": state.btf_fingerprint, "kernel_release": state.kernel_release, "coverage_scope": ["linux-request-v1"], "baseline_sequence_end": state.baseline_next_sequence, "baseline_event_counts": state.baseline_event_counts, "observer_errors": state.global_dropped_reasons})
+                    json!({"collector_binary_digest": state.collector_binary_digest, "btf_fingerprint": state.btf_fingerprint, "kernel_release": state.kernel_release, "coverage_scope": ["linux-request-v1"], "baseline_sequence_end": state.baseline_next_sequence, "baseline_event_counts": state.baseline_event_counts, "observer_errors": state.global_dropped_reasons, "network_isolation":self.worker.as_ref().map(|worker| worker.network.evidence())})
                 }
                 Err(_) => json!({}),
             }
@@ -1214,6 +1365,13 @@ mod ebpf {
                 .get("operation")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
+            if self.worker.as_ref().is_some_and(|worker| !worker.ready()) {
+                self.fail_boundary("worker_isolation_or_identity_lost");
+                return super::response_error(
+                    "OBSERVER_UNAVAILABLE",
+                    "worker identity or network isolation is unavailable",
+                );
+            }
             match operation {
                 "begin" => {
                     if message.get("root_pid").is_some() {
@@ -1451,6 +1609,11 @@ mod ebpf {
                                     json!(pending.unwrap_or(u64::MAX));
                                 coverage["boundary_inflight"] = json!(0);
                                 coverage["boundary_drain_complete"] = json!(true);
+                                coverage["network_isolation"] = self
+                                    .worker
+                                    .as_ref()
+                                    .map(|worker| worker.network.evidence())
+                                    .unwrap_or(Value::Null);
                                 if let Err(error) = self.clear_request_maps() {
                                     state.mark_failure("boundary_unavailable");
                                     return super::response_error("OBSERVER_UNAVAILABLE", error);
@@ -1566,7 +1729,9 @@ mod ebpf {
     fn is_retention_risk(event: &ObserverEvent) -> bool {
         matches!(event.kind, 13 | 14 | 90)
             || (matches!(event.kind, 11 | 12)
-                && (event.value == 2 || !matches!(event.descriptor_kind, 2 | 4)))
+                && (event.value == 2
+                    || (event.descriptor_kind == 3 && is_external_network(event))
+                    || !matches!(event.descriptor_kind, 2 | 3 | 4)))
             || (event.kind == 24 && event.descriptor_kind != 2 && is_external_network(event))
             || (event.kind == 10 && event.flags & (0x3 | 0x40 | 0x200) != 0)
             || (event.kind == 20 && is_external_network(event))
@@ -1574,21 +1739,18 @@ mod ebpf {
 
     fn is_external_network(event: &ObserverEvent) -> bool {
         match event.address_family {
+            1 => event.descriptor_kind != 2,
             2 => {
                 let address = event.remote_ipv4.to_ne_bytes();
-                let private = address[0] == 10
-                    || address[0] == 127
-                    || (address[0] == 172 && (16..=31).contains(&address[1]))
-                    || (address[0] == 192 && address[1] == 168)
-                    || (address[0] == 169 && address[1] == 254);
-                !private
+                address[0] != 127
             }
             10 => {
                 let address = event.remote_ipv6;
                 let loopback = address[..15].iter().all(|byte| *byte == 0) && address[15] == 1;
-                let local =
-                    address[0] & 0xfe == 0xfc || (address[0] == 0xfe && address[1] & 0xc0 == 0x80);
-                !(loopback || local)
+                let mapped_loopback = address[..10].iter().all(|byte| *byte == 0)
+                    && address[10..12] == [255, 255]
+                    && address[12] == 127;
+                !(loopback || mapped_loopback)
             }
             _ => true,
         }
@@ -1642,6 +1804,8 @@ mod ebpf {
                 origin_generation: 0,
                 phase: 0,
                 descriptor_kind: 0,
+                network_namespace_inode: state.network_namespace_inode,
+                socket_namespace_inode: 0,
             }
         }
 
@@ -1667,6 +1831,51 @@ mod ebpf {
             .unwrap());
             drop(listener);
             fs::remove_file(path).unwrap();
+        }
+
+        #[test]
+        fn namespace_changes_and_foreign_sockets_invalidate_observation() {
+            for foreign_socket in [false, true] {
+                let mut state = state();
+                state.network_namespace_inode = 42;
+                let mut frame = event(&state, 0);
+                if foreign_socket {
+                    frame.descriptor_kind = 3;
+                    frame.socket_namespace_inode = 43;
+                } else {
+                    frame.network_namespace_inode = 43;
+                }
+                state.record_event(frame);
+                assert!(state
+                    .global_dropped_reasons
+                    .contains("network_namespace_mismatch"));
+            }
+        }
+
+        #[test]
+        fn private_lan_is_not_loopback_and_cannot_be_allowed_egress() {
+            let state = state();
+            for address in [
+                [10, 0, 0, 1],
+                [192, 168, 1, 1],
+                [172, 16, 0, 1],
+                [169, 254, 1, 1],
+                [8, 8, 8, 8],
+            ] {
+                let mut frame = event(&state, 0);
+                frame.address_family = 2;
+                frame.remote_ipv4 = u32::from_ne_bytes(address);
+                assert!(is_external_network(&frame));
+            }
+            let mut frame = event(&state, 0);
+            frame.address_family = 2;
+            frame.remote_ipv4 = u32::from_ne_bytes([127, 0, 0, 1]);
+            assert!(!is_external_network(&frame));
+            frame.address_family = 10;
+            frame.remote_ipv6[15] = 1;
+            assert!(!is_external_network(&frame));
+            frame.remote_ipv6[0] = 0xfc;
+            assert!(is_external_network(&frame));
         }
 
         #[test]
@@ -1860,7 +2069,7 @@ mod ebpf {
 
         #[test]
         fn event_abi_is_fixed() {
-            assert_eq!(std::mem::size_of::<ObserverEvent>(), 128);
+            assert_eq!(std::mem::size_of::<ObserverEvent>(), 144);
         }
 
         #[test]

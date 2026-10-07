@@ -65,7 +65,17 @@ def main() -> int:
             check_sp1_exchange(headers, bundle, trusted, expected, response_body={"substitution": True}, verifier_command=command)
         except VerificationError:
             rejected.append("response_substitution")
-        if set(rejected) != {"coverage_substitution", "coverage_substitution_with_recomputed_digests", "response_substitution"}:
+        changed = copy.deepcopy(bundle)
+        changed["coverage"]["network_isolation"]["namespace_inode"] += 1
+        changed["coverage_commitment"] = digest_coverage(changed["coverage"])
+        changed["audit_digest"] = digest_audit_input({**value, "coverage_commitment":changed["coverage_commitment"]})
+        try:
+            check_sp1_exchange(evidence_headers(changed), changed, trusted, expected, response_body=body, verifier_command=command)
+        except VerificationError as error:
+            if "SP1 proof verification failed" not in str(error):
+                raise ValueError("namespace substitution must fail real SP1 verification") from error
+            rejected.append("network_namespace_substitution_with_recomputed_digests")
+        if set(rejected) != {"coverage_substitution", "coverage_substitution_with_recomputed_digests", "response_substitution", "network_namespace_substitution_with_recomputed_digests"}:
             raise ValueError("tampering was not rejected")
         report.update(status="PASS", bundle_version=bundle["bundle_version"], proof_system=bundle["proof_system"], guest_program_id=bundle["guest_program_id"], collector_binary_digest=args.collector_digest, coverage_commitment=bundle["coverage_commitment"], audit_digest=bundle["audit_digest"], request_digest=value["request_commitment"], response_digest=value["response_commitment"], real_sp1_prove=True, real_sp1_verify=True, rejected_cases=rejected)
     except (OSError, ValueError, TypeError, KeyError, ProofCliError, ObservationError) as error:

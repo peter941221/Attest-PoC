@@ -36,7 +36,7 @@ class TestObserver:
                 "persistent_disk_writes": self.disk_writes, "network_egress_total": 1,
                 "network_egress_allowed": 1, "network_egress_violations": 0,
                 "request_body_logged": False, "response_body_logged": False,
-            }, CoverageEnvelope("observer-envelope-v2", "request-id", (100,), 1.0, 2.0, 0, 1, (), ("linux-request-v1",), "ebpf-co-re", 1, 0, "test", "test", "test", request_digest, response_commitment(body), (("request_start", 1), ("network_connect", 1)), "sha256:" + "0" * 64, 0, 0, 100, 1, "test-worker-v1", "kernel-inflight-v2", 0, True, syscall_abi_version="linux-syscall-v2", pending_mutations_at_end=0))
+            }, CoverageEnvelope("observer-envelope-v2", "request-id", (100,), 1.0, 2.0, 0, 1, (), ("linux-request-v1",), "ebpf-co-re", 1, 0, "test", "test", "test", request_digest, response_commitment(body), (("request_start", 1), ("network_connect", 1)), "sha256:" + "0" * 64, 0, 0, 100, 1, "test-worker-v1", "kernel-inflight-v2", 0, True, syscall_abi_version="linux-syscall-v3", pending_mutations_at_end=0, network_isolation={"version":"private-loopback-v1", "namespace_inode":2, "host_namespace_inode":1, "interfaces":["lo"], "non_loopback_routes":0, "inherited_fds_closed":True}))
         finally:
             self.active -= 1
 

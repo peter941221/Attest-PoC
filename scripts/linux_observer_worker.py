@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import ctypes
-import struct
 import json
 import os
 import socket
@@ -56,14 +54,24 @@ class WorkerHandler(BaseHTTPRequestHandler):
             finally:
                 sender.close()
                 receiver.close()
-        elif case == "egress":
-            address = struct.pack("=H", socket.AF_INET) + struct.pack("!H", 9) + socket.inet_aton("203.0.113.7") + bytes(8)
-            buffer = ctypes.create_string_buffer(address)
-            library = ctypes.CDLL(None, use_errno=True)
-            library.connect.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint]
-            library.connect.restype = ctypes.c_int
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-                result["external_address_attempt_failed"] = library.connect(connection.fileno(), buffer, len(address)) == -1
+        elif case in {"egress", "lan-egress"}:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
+                connection.settimeout(2)
+                result["external_connect_errno"] = connection.connect_ex(("203.0.113.7" if case == "egress" else "192.168.100.1", 9))
+                result["external_address_attempt_failed"] = result["external_connect_errno"] != 0
+        elif case in {"loopback", "loopback-v6"}:
+            family = socket.AF_INET if case == "loopback" else socket.AF_INET6
+            address = "127.0.0.1" if case == "loopback" else "::1"
+            with socket.socket(family, socket.SOCK_STREAM) as listener:
+                listener.bind((address, 0))
+                listener.listen(1)
+                listener.settimeout(2)
+                with socket.socket(family, socket.SOCK_STREAM) as connection:
+                    connection.settimeout(2)
+                    connection.connect(listener.getsockname())
+                    with listener.accept()[0] as peer:
+                        connection.sendall(b"metadata-probe")
+                        result["loopback_round_trip"] = peer.recv(64) == b"metadata-probe"
         elif case == "fork":
             subprocess.run(["/bin/true"], check=True)
         elif case == "thread":

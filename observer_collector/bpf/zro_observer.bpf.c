@@ -24,6 +24,8 @@ struct observer_event {
     __u64 origin_generation;
     __u32 phase;
     __u32 descriptor_kind;
+    __u64 network_namespace_inode;
+    __u64 socket_namespace_inode;
 };
 
 struct request_state {
@@ -124,6 +126,8 @@ static __always_inline void emit_frame(struct observer_event *frame, const struc
     frame->request_generation = state->active == 1 ? state->generation : 0;
     frame->monotonic_ns = bpf_ktime_get_ns();
     frame->reserved = state->active == 2 ? 1 : 0;
+    struct task_struct *task = (struct task_struct *)bpf_get_current_task_btf();
+    frame->network_namespace_inode = BPF_CORE_READ(task, nsproxy, net_ns, ns.inum);
     struct observer_event *output = bpf_ringbuf_reserve(&events, sizeof(*output), 0);
     if (!output) {
         increment_lost_events();
@@ -173,10 +177,11 @@ static __always_inline __u32 classify_descriptor(__u64 descriptor, struct observ
         if (family == 1)
             return 2;
         if (family == 2 || family == 10) {
+            event->socket_namespace_inode = BPF_CORE_READ(connection, __sk_common.skc_net.net, ns.inum);
             event->remote_port = BPF_CORE_READ(connection, __sk_common.skc_dport);
             event->remote_ipv4 = BPF_CORE_READ(connection, __sk_common.skc_daddr);
-            if (family == 10)
-                BPF_CORE_READ_INTO(event->remote_ipv6, connection, __sk_common.skc_v6_daddr);
+            if (family == 10 && BPF_CORE_READ_INTO(&event->remote_ipv6, connection, __sk_common.skc_v6_daddr) != 0)
+                increment_lost_events();
             return 3;
         }
         return 0;
