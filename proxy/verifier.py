@@ -112,6 +112,22 @@ def check_sp1_binding(headers: Mapping[str, str], bundle: Mapping[str, Any], tru
     for field, value in (("nonce", expected.nonce), ("request_commitment", expected.commitment), ("policy_version", expected.policy_version)):
         if normalized["x-zro-" + field.replace("_", "-")] != value:
             raise VerificationError(f"Header {field} mismatch")
+    from audit_harness.provider import CoverageEnvelope, ObservedCompletion, ObservationError
+    from audit_harness.rpc_provider import UnixCollectorProvider
+    from zro_attest.audit_v5 import digest_audit_input, digest_coverage, validate_audit_input
+    try:
+        raw_coverage = bundle.get("coverage")
+        if digest_coverage(raw_coverage) != bundle.get("coverage_commitment") or normalized.get("x-zro-coverage-commitment") != bundle.get("coverage_commitment"):
+            raise ValueError("coverage commitment mismatch")
+        coverage = CoverageEnvelope.from_dict(raw_coverage)
+        observation = ObservedCompletion(response_body, expected.commitment, expected_response, "linux-request-v1", True, coverage.dropped_events, UnixCollectorProvider._counters(coverage), coverage)
+        counters = observation.require_complete(expected.commitment, expected_collector_digest=trusted.get("collector_binary_digest"))
+        audit_input = {field: bundle[field] for field in ("session_id", "model_manifest_digest", "runtime_manifest_digest", "nonce", "request_commitment", "response_commitment", "coverage_commitment", "policy_version", "issued_at", "expires_at")}
+        audit_input.update(counters)
+        audit_input["audit_digest"] = bundle["audit_digest"]
+        validate_audit_input(audit_input)
+    except (KeyError, TypeError, ValueError, ObservationError) as error:
+        raise VerificationError("Invalid bound observation: " + str(error)) from error
     issued_at, expires_at = bundle.get("issued_at"), bundle.get("expires_at")
     current_time = int(time.time()) if now is None else now
     if type(issued_at) is not int or type(expires_at) is not int or not issued_at <= current_time < expires_at or not 0 < expires_at - issued_at <= PROOF_TTL_SECONDS:

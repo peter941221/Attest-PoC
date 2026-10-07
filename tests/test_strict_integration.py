@@ -36,7 +36,7 @@ class TestObserver:
                 "persistent_disk_writes": self.disk_writes, "network_egress_total": 1,
                 "network_egress_allowed": 1, "network_egress_violations": 0,
                 "request_body_logged": False, "response_body_logged": False,
-            }, CoverageEnvelope("observer-envelope-v2", "request-id", (100,), 1.0, 2.0, 0, 1, (), ("linux-request-v1",), "ebpf-co-re", 1, 0, "test", "test", "test", request_digest, response_commitment(body), (("request_start", 1),), "sha256:" + "0" * 64, 0, 0, 100, 0, "test-worker-v1"))
+            }, CoverageEnvelope("observer-envelope-v2", "request-id", (100,), 1.0, 2.0, 0, 1, (), ("linux-request-v1",), "ebpf-co-re", 1, 0, "test", "test", "test", request_digest, response_commitment(body), (("request_start", 1), ("network_connect", 1)), "sha256:" + "0" * 64, 0, 0, 100, 1, "test-worker-v1", "kernel-inflight-v2", 0, True, syscall_abi_version="linux-syscall-v2", pending_mutations_at_end=0))
         finally:
             self.active -= 1
 
@@ -59,13 +59,14 @@ class StrictIntegrationTests(unittest.IsolatedAsyncioTestCase):
             return JSONResponse({"id": "model-response", "choices": [{"message": {"content": "bound answer"}}], "usage": {"score": 0.25}})
         self.sglang = httpx.AsyncClient(transport=httpx.ASGITransport(app=sglang), base_url="http://sglang")
         self.observer = TestObserver()
-        proof_command = [sys.executable, "-c", "import json,sys; value=json.load(sys.stdin); print(json.dumps({**value,'bundle_version':'0.4.0','proof_system':'sp1','proof_system_version':'6.8.1','proof_status':'ready','proof_id':'proof-'+value['session_id']}))"]
+        proof_command = [sys.executable, "-c", "import json,sys; value=json.load(sys.stdin); print(json.dumps({**value,'bundle_version':'0.5.0','proof_system':'sp1','proof_system_version':'6.8.1','proof_status':'ready','proof_id':'proof-'+value['session_id']}))"]
         self.gateway_app = create_app(mode="strict", inference_backend="sglang", sglang_client=self.sglang, sglang_url="http://sglang", audit_provider=self.observer, model_manifest=str(self.model_manifest), runtime_manifest=str(self.runtime_manifest), proof_command=proof_command, trusted_collector_digest="sha256:" + "0" * 64, waiting_capacity=1)
         self.lifespan = self.gateway_app.router.lifespan_context(self.gateway_app)
         await self.lifespan.__aenter__()
         self.gateway = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.gateway_app), base_url="http://gateway")
         trusted = {"model_manifest_digest": "sha256:" + hashlib.sha256(self.model_manifest.read_bytes()).hexdigest(), "runtime_manifest_digest": "sha256:" + hashlib.sha256(self.runtime_manifest.read_bytes()).hexdigest()}
-        verify_command = [sys.executable, "-c", "import json,sys; value=json.load(sys.stdin); assert value['bundle_version']=='0.4.0'; print(json.dumps({'verified':True,'proof_id':value['proof_id']}))"]
+        verify_command = [sys.executable, "-c", "import json,sys; value=json.load(sys.stdin); assert value['bundle_version']=='0.5.0'; print(json.dumps({'verified':True,'proof_id':value['proof_id']}))"]
+        trusted["collector_binary_digest"] = "sha256:" + "0" * 64
         self.proxy_app = create_proxy_app(mode="strict", upstream_client=self.gateway, trusted=trusted, verifier_command=verify_command)
         self.proxy = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.proxy_app), base_url="http://proxy")
         self.payload = {"model": "zro-poc", "messages": [{"role": "user", "content": "hello"}], "stream": False}

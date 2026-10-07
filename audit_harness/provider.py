@@ -5,7 +5,7 @@ import math
 from typing import Any, Awaitable, Callable, Protocol
 
 from zro_attest.canonical import response_commitment
-from zro_attest.audit_v4 import validate_digest
+from zro_attest.audit_v5 import validate_digest
 
 
 class ObservationError(RuntimeError):
@@ -38,6 +38,13 @@ class CoverageEnvelope:
     worker_pid: int = 0
     worker_start_time: int = 0
     worker_generation: str = ""
+    boundary_barrier_version: str = ""
+    boundary_inflight: int = -1
+    boundary_drain_complete: bool = False
+    baseline_sequence_end: int = 0
+    baseline_event_counts: tuple[tuple[str, int], ...] = ()
+    syscall_abi_version: str = ""
+    pending_mutations_at_end: int = -1
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -65,12 +72,22 @@ class CoverageEnvelope:
             "worker_pid": self.worker_pid,
             "worker_start_time": self.worker_start_time,
             "worker_generation": self.worker_generation,
+            "boundary_barrier_version": self.boundary_barrier_version,
+            "boundary_inflight": self.boundary_inflight,
+            "boundary_drain_complete": self.boundary_drain_complete,
+            "baseline_sequence_end": self.baseline_sequence_end,
+            "baseline_event_counts": dict(self.baseline_event_counts),
+            "syscall_abi_version": self.syscall_abi_version,
+            "pending_mutations_at_end": self.pending_mutations_at_end,
         }
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> "CoverageEnvelope":
         if not isinstance(value, dict):
             raise ObservationError("Invalid coverage envelope")
+        baseline_counts = value.get("baseline_event_counts", {})
+        if not isinstance(baseline_counts, dict) or any(type(key) is not str or type(count) is not int or count < 0 for key, count in baseline_counts.items()):
+            raise ObservationError("Invalid baseline event counts")
         event_counts = value.get("event_counts", {})
         if not isinstance(event_counts, dict):
             raise ObservationError("Invalid event counts")
@@ -101,6 +118,13 @@ class CoverageEnvelope:
             worker_pid=value.get("worker_pid", 0),
             worker_start_time=value.get("worker_start_time", 0),
             worker_generation=value.get("worker_generation", ""),
+            boundary_barrier_version=value.get("boundary_barrier_version", ""),
+            boundary_inflight=value.get("boundary_inflight", -1),
+            boundary_drain_complete=value.get("boundary_drain_complete", False),
+            baseline_sequence_end=value.get("baseline_sequence_end", 0),
+            baseline_event_counts=tuple(sorted(baseline_counts.items())),
+            syscall_abi_version=value.get("syscall_abi_version", ""),
+            pending_mutations_at_end=value.get("pending_mutations_at_end", -1),
         )
 
 
@@ -127,7 +151,9 @@ class ObservedCompletion:
             raise ObservationError("Invalid observation request id")
         if not coverage.tracee_pid_set or any(type(pid) is not int or pid <= 0 for pid in coverage.tracee_pid_set):
             raise ObservationError("Invalid observed process set")
-        if any(type(value) not in (int, float) or type(value) is bool or not math.isfinite(value) for value in (coverage.monotonic_start, coverage.monotonic_end)) or coverage.monotonic_end < coverage.monotonic_start:
+        if len(set(coverage.tracee_pid_set)) != len(coverage.tracee_pid_set):
+            raise ObservationError("Invalid observed process set")
+        if any(type(value) not in (int, float) or type(value) is bool or not math.isfinite(value) for value in (coverage.monotonic_start, coverage.monotonic_end)) or coverage.monotonic_end <= coverage.monotonic_start:
             raise ObservationError("Invalid observation time boundary")
         if type(coverage.sequence_start) is not int or type(coverage.sequence_end) is not int or coverage.sequence_start < 0 or coverage.sequence_end < coverage.sequence_start:
             raise ObservationError("Invalid observation event sequence")
@@ -144,9 +170,18 @@ class ObservedCompletion:
         if type(coverage.overflow_count) is not int or coverage.overflow_count != 0:
             raise ObservationError("Observation event buffer overflow")
         if coverage.observer_version == "observer-envelope-v2":
+            identities = (coverage.collector_version, coverage.kernel_release, coverage.btf_fingerprint, coverage.worker_generation, coverage.collector_binary_digest)
+            if any(type(identity) is not str or not identity for identity in identities):
+                raise ObservationError("Invalid production observer identity")
+            if coverage.boundary_barrier_version != "kernel-inflight-v2" or type(coverage.boundary_inflight) is not int or coverage.boundary_inflight != 0 or coverage.boundary_drain_complete is not True:
+                raise ObservationError("Incomplete kernel request boundary")
+            if coverage.syscall_abi_version != "linux-syscall-v2" or type(coverage.pending_mutations_at_end) is not int or coverage.pending_mutations_at_end != 0:
+                raise ObservationError("Incomplete syscall return coverage")
+            if type(coverage.baseline_sequence_end) is not int or coverage.baseline_sequence_end < 0 or any(type(key) is not str or type(count) is not int or count < 0 for key, count in coverage.baseline_event_counts):
+                raise ObservationError("Invalid baseline event coverage")
             if coverage.event_source != "ebpf-co-re" or not coverage.collector_version or not coverage.kernel_release or not coverage.btf_fingerprint:
                 raise ObservationError("Incomplete production observer identity")
-            if type(coverage.worker_pid) is not int or coverage.worker_pid <= 0 or not coverage.worker_generation:
+            if type(coverage.worker_pid) is not int or coverage.worker_pid <= 0 or coverage.worker_pid not in coverage.tracee_pid_set or type(coverage.worker_start_time) is not int or coverage.worker_start_time <= 0 or not coverage.worker_generation:
                 raise ObservationError("Incomplete worker identity")
             if coverage.request_digest != expected_request or coverage.response_digest != response_commitment(self.body):
                 raise ObservationError("Coverage envelope binding mismatch")

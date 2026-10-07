@@ -15,7 +15,7 @@ from audit_harness.provider import AuditProvider, ObservationError
 from audit_harness.rpc_provider import UnixCollectorProvider
 from inference_service.service import build_mock_exchange, finish_sp1_exchange, prepare_sp1_input
 from inference_service.sglang_client import SGLangError, complete as sglang_complete
-from zro_attest.audit_v4 import validate_audit_input, validate_digest
+from zro_attest.audit_v5 import validate_audit_input, validate_digest
 from zro_attest.binding import request_commitment, validate_nonce
 from zro_attest.config import load_manifest, select_mode
 from zro_attest.http import read_request, run_until_disconnect
@@ -50,7 +50,7 @@ def create_app(*, capacity: int = 128, inference_backend: str | None = None, sgl
     selected_audit_provider = audit_provider
     if selected_audit_provider is None and collector_socket:
         timeout = float(os.environ.get("ZRO_COLLECTOR_TIMEOUT_SECONDS", "5"))
-        selected_audit_provider = UnixCollectorProvider(collector_socket, timeout_seconds=timeout)
+        selected_audit_provider = UnixCollectorProvider(collector_socket, timeout_seconds=timeout, worker_socket=os.environ.get("ZRO_WORKER_SOCKET") or None)
     expected_collector_digest = trusted_collector_digest or os.environ.get("ZRO_TRUSTED_COLLECTOR_DIGEST", "")
     store = AttestationStore(capacity)
     gate = SerialGate(waiting_capacity=waiting_capacity)
@@ -61,6 +61,9 @@ def create_app(*, capacity: int = 128, inference_backend: str | None = None, sgl
             return
         if proof_backend != "sp1" or selected_backend != "sglang" or selected_audit_provider is None:
             raise ObservationError("Strict mode requires SP1, SGLang, and an independent audit provider")
+        if isinstance(selected_audit_provider, UnixCollectorProvider):
+            if not selected_audit_provider.worker_socket or sglang_client is not None or sglang_url not in (None, "http://localhost"):
+                raise ObservationError("Strict RPC observation requires the collector-owned worker Unix socket, not an external SGLang endpoint")
         try:
             validate_digest(expected_collector_digest)
         except ValueError as error:
@@ -83,7 +86,7 @@ def create_app(*, capacity: int = 128, inference_backend: str | None = None, sgl
         finally:
             store.close()
 
-    service = FastAPI(title="Zro Attest Inference Service", version="0.4.0", lifespan=lifespan)
+    service = FastAPI(title="Zro Attest Inference Service", version="0.5.0", lifespan=lifespan)
     service.state.attestations = store
     service.state.admission = gate
     service.state.post_audit_tasks = set()
@@ -143,9 +146,14 @@ def create_app(*, capacity: int = 128, inference_backend: str | None = None, sgl
                 async def completion() -> dict[str, Any]:
                     if selected_backend == "mock":
                         return {"object": "chat.completion", "model": "zro-poc", "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello from Zro PoC."}, "finish_reason": "stop"}]}
-                    client = sglang_client or httpx.AsyncClient(trust_env=False)
+                    base_url = sglang_url
+                    if selected_mode == "strict" and isinstance(selected_audit_provider, UnixCollectorProvider):
+                        client = httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=selected_audit_provider.worker_socket, trust_env=False), trust_env=False)
+                        base_url = "http://localhost"
+                    else:
+                        client = sglang_client or httpx.AsyncClient(trust_env=False)
                     try:
-                        return await sglang_complete(client, request_payload, base_url=sglang_url)
+                        return await sglang_complete(client, request_payload, base_url=base_url)
                     finally:
                         if sglang_client is None:
                             await client.aclose()
@@ -160,13 +168,13 @@ def create_app(*, capacity: int = 128, inference_backend: str | None = None, sgl
                 else:
                     observation = await selected_audit_provider.observe(completion, request_commitment(request_payload, nonce))
                     counters = observation.require_complete(request_commitment(request_payload, nonce), expected_collector_digest=expected_collector_digest)
-                    proof_input, body = prepare_sp1_input(digests["model_manifest_digest"], digests["runtime_manifest_digest"], request_payload, nonce, audit_overrides=counters, response_body=observation.body)
+                    proof_input, body = prepare_sp1_input(digests["model_manifest_digest"], digests["runtime_manifest_digest"], request_payload, nonce, audit_overrides=counters, response_body=observation.body, coverage=observation.coverage.as_dict())
                     try:
                         validate_audit_input(proof_input)
                     except ValueError as error:
                         raise ProofCliError("Observed policy rejected", code="POLICY_REJECTED") from error
                     bundle = await prove_sp1_async(proof_input, command=proof_command)
-                    headers, body, bundle = finish_sp1_exchange(proof_input, body, bundle)
+                    headers, body, bundle = finish_sp1_exchange(proof_input, body, bundle, coverage=observation.coverage.as_dict())
                 store.put(bundle)
                 logger.info("attestation_published mode=%s proof_system=%s", selected_mode, proof_backend)
                 return JSONResponse(content=body, headers=headers)

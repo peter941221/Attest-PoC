@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const BUNDLE_VERSION: &str = "0.4.0";
+pub const BUNDLE_VERSION: &str = "0.5.0";
 pub const MAX_PROOF_TTL_SECONDS: u64 = 300;
 pub const PROOF_SYSTEM: &str = "sp1";
 pub const SP1_VERSION: &str = "6.8.1";
@@ -15,6 +15,7 @@ pub struct AuditInput {
     pub nonce: String,
     pub request_commitment: String,
     pub response_commitment: String,
+    pub coverage_commitment: String,
     pub audit_digest: String,
     pub policy_version: String,
     pub issued_at: u64,
@@ -35,6 +36,7 @@ pub struct PublicCommitment {
     pub nonce: String,
     pub request_commitment: String,
     pub response_commitment: String,
+    pub coverage_commitment: String,
     pub audit_digest: String,
     pub policy_version: String,
     pub issued_at: u64,
@@ -60,6 +62,7 @@ pub struct ProofBundle {
     pub nonce: String,
     pub request_commitment: String,
     pub response_commitment: String,
+    pub coverage_commitment: String,
     pub policy_version: String,
     pub model_manifest_digest: String,
     pub runtime_manifest_digest: String,
@@ -81,7 +84,7 @@ fn is_digest(value: &str) -> bool {
 impl AuditInput {
     pub fn compute_digest(&self) -> String {
         let mut digest = Sha256::new();
-        digest.update(b"zro-audit-v4\0");
+        digest.update(b"zro-audit-v5\0");
         for field in [
             &self.session_id,
             &self.model_manifest_digest,
@@ -89,6 +92,7 @@ impl AuditInput {
             &self.nonce,
             &self.request_commitment,
             &self.response_commitment,
+            &self.coverage_commitment,
             &self.policy_version,
         ] {
             digest.update((field.len() as u64).to_be_bytes());
@@ -124,6 +128,7 @@ impl AuditInput {
             &self.runtime_manifest_digest,
             &self.request_commitment,
             &self.response_commitment,
+            &self.coverage_commitment,
         ]
         .into_iter()
         .all(|value| is_digest(value))
@@ -170,6 +175,7 @@ mod tests {
             nonce: "c".repeat(64),
             request_commitment: format!("sha256:{}", "d".repeat(64)),
             response_commitment: format!("sha256:{}", "e".repeat(64)),
+            coverage_commitment: format!("sha256:{}", "f".repeat(64)),
             audit_digest: String::new(),
             policy_version: BUNDLE_VERSION.to_string(),
             issued_at: 1000,
@@ -190,7 +196,7 @@ mod tests {
         let input = vector();
         assert_eq!(
             input.audit_digest,
-            "sha256:feb54705bf212cee2a694033cd52f16c15967b6c03007446d52444ebc4186128"
+            "sha256:9edb21a2c3ff11ddfe0b0e44615ecbf54f33389360cd7e69a9fa1ba7efa93aab"
         );
         assert_eq!(input.validate_policy(), Ok(()));
     }

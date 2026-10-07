@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from zro_attest.audit_v4 import validate_digest
+from zro_attest.audit_v5 import validate_digest
 from zro_attest.canonical import decode_json_object
 from zro_attest.manifest import build_merkle_root, sha256_file
 

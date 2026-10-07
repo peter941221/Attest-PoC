@@ -1,0 +1,24 @@
+{
+  "acceptance_level": "sp1-coverage-binding",
+  "audit_digest": "sha256:b7f7faea03e132409ea53536ead7f2f7f4316f804f112612cbaf6e2d2aa70c42",
+  "bundle_version": "0.5.0",
+  "collector_binary_digest": "sha256:16743b986c9694425575112b1ef50e4cdb4e304e53a33ee55d09c14207552865",
+  "coverage_commitment": "sha256:8af621e5ffc0d31deb0d809af58f1d7899c5454bfb13148aa50b41101c1fd388",
+  "guest_program_id": "sha256:23fde27ac020c6b787c291b69b0605a76dcb29df3153f006b1146c35d7fb1b21",
+  "independent_customer_environment": false,
+  "production_acceptance": "BLOCKED",
+  "proof_system": "sp1",
+  "real_sp1_prove": true,
+  "real_sp1_verify": true,
+  "rejected_cases": [
+    "coverage_substitution",
+    "coverage_substitution_with_recomputed_digests",
+    "response_substitution"
+  ],
+  "request_digest": "sha256:0738b1148d81163b0e7e8800c5fa0aa2cb2d84f75951f94a773da833e2a6da15",
+  "response_digest": "sha256:33fdcac9722592d54b6d384dc72c729732eb379bfd4e2e2734fe240692171c14",
+  "status": "PASS",
+  "observation_source": "/home/peter/zro-attest-lab/012-20261007-152848",
+  "model_runtime_identity": "test-placeholder-digests-not-real-model",
+  "proving_environment": "WSL2 SP1 CPU; native Machine2 envelope"
+}

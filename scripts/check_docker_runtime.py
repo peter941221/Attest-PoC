@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 
-IMAGE = "zro-attest-poc:0.4.0"
+IMAGE = "zro-attest-poc:0.5.0"
 CHECK = """import json, os, pathlib, resource
 from inference_service.app import app
 root_write = True
@@ -34,7 +34,7 @@ print(json.dumps({'application_version': app.version, 'uid': os.getuid(), 'root_
 def validate_evidence(evidence: dict) -> None:
     if type(evidence.get("uid")) is not int or evidence["uid"] == 0:
         raise ValueError("Container must run as non-root")
-    expected = {"application_version": "0.4.0", "root_write_succeeded": False, "tmp_write_succeeded": True, "tmp_mount_type": "tmpfs", "capabilities": "0000000000000000", "no_new_privileges": "1", "core_limit": 0, "memory_limit": "134217728", "swap_limit": "0", "pids_limit": "64", "network_interfaces": ["lo"]}
+    expected = {"application_version": "0.5.0", "root_write_succeeded": False, "tmp_write_succeeded": True, "tmp_mount_type": "tmpfs", "capabilities": "0000000000000000", "no_new_privileges": "1", "core_limit": 0, "memory_limit": "134217728", "swap_limit": "0", "pids_limit": "64", "network_interfaces": ["lo"]}
     for field, value in expected.items():
         if evidence.get(field) != value:
             raise ValueError(f"Runtime boundary mismatch: {field}")

@@ -5,7 +5,7 @@ After=network.target
 [Service]
 Type=simple
 User=zro-collector
-Group=zro-collector
+Group=zro-gateway
 SupplementaryGroups=zro-gateway
 ExecStart=/opt/zro-attest/bin/zro-observer-collector --socket /run/zro-attest/collector.sock
 EnvironmentFile=-/etc/zro-attest/collector.env
@@ -16,6 +16,8 @@ RuntimeDirectory=zro-attest
 RuntimeDirectoryMode=0770
 UMask=0007
 LimitMEMLOCK=64M
+LimitCORE=0
+KillMode=control-group
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

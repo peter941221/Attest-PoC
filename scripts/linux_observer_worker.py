@@ -1,12 +1,21 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
+import struct
 import json
 import os
 import socket
+import socketserver
 import subprocess
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+
+class UnixWorkerServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
 
 
 class WorkerHandler(BaseHTTPRequestHandler):
@@ -16,21 +25,70 @@ class WorkerHandler(BaseHTTPRequestHandler):
         case = self.path.removeprefix("/").split("?", 1)[0]
         result: dict[str, object] = {"case": case, "ok": True}
         if case == "disk":
-            self.output_path.parent.mkdir(parents=True, exist_ok=True)
             self.output_path.write_bytes(b"observer-matrix")
-            result["write"] = str(self.output_path)
-        elif case == "egress":
+        elif case in {"writev", "pwrite", "rename", "unlink"}:
+            descriptor = os.open(self.output_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             try:
-                with socket.create_connection(("203.0.113.7", 9), timeout=0.1):
-                    pass
-            except OSError:
-                result["connect"] = "attempted"
+                result["written_bytes"] = os.writev(descriptor, [b"abc", b"def"]) if case == "writev" else os.pwrite(descriptor, b"abcdef", 0)
+            finally:
+                os.close(descriptor)
+            if case == "rename":
+                self.output_path.rename(self.output_path.with_suffix(".renamed"))
+            elif case == "unlink":
+                self.output_path.unlink()
+        elif case == "failedwrite":
+            descriptor = os.open("/etc/hosts", os.O_RDONLY)
+            try:
+                try:
+                    os.write(descriptor, b"not-written")
+                except OSError:
+                    result["write_failed"] = True
+            finally:
+                os.close(descriptor)
+        elif case == "partialipc":
+            sender, receiver = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                sender.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+                sender.setblocking(False)
+                requested = 1 << 20
+                result["partial_bytes"] = sender.send(bytes(requested))
+                result["partial_return"] = 0 < result["partial_bytes"] < requested
+            finally:
+                sender.close()
+                receiver.close()
+        elif case == "egress":
+            address = struct.pack("=H", socket.AF_INET) + struct.pack("!H", 9) + socket.inet_aton("203.0.113.7") + bytes(8)
+            buffer = ctypes.create_string_buffer(address)
+            library = ctypes.CDLL(None, use_errno=True)
+            library.connect.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint]
+            library.connect.restype = ctypes.c_int
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+                result["external_address_attempt_failed"] = library.connect(connection.fileno(), buffer, len(address)) == -1
         elif case == "fork":
             subprocess.run(["/bin/true"], check=True)
-            result["child"] = True
+        elif case == "thread":
+            child = threading.Thread(target=lambda: None)
+            child.start()
+            child.join()
+            with open("/etc/hosts", "rb") as stream:
+                stream.read(1)
+        elif case == "logging":
+            os.write(2, b"zro-sensitive-log-marker\n")
+        elif case == "overflow":
+            for _ in range(6000):
+                descriptor = os.open("/dev/null", os.O_RDONLY)
+                os.close(descriptor)
+        elif case in {"slow", "slow-recovered"}:
+            time.sleep(6)
         elif case != "safe":
             self.send_error(404)
             return
+        capabilities = {}
+        for line in Path("/proc/self/status").read_text(encoding="utf-8").splitlines():
+            name, separator, value = line.partition(":")
+            if separator and name in {"CapEff", "CapPrm", "CapInh", "CapAmb"}:
+                capabilities[name] = int(value.strip(), 16)
+        result["capabilities"] = capabilities
         payload = json.dumps(result, sort_keys=True, separators=(",", ":")).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -46,10 +104,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Controlled worker fixture for real Linux observer acceptance")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18080)
+    parser.add_argument("--socket", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     WorkerHandler.output_path = args.output
-    server = ThreadingHTTPServer((args.host, args.port), WorkerHandler)
+    server = UnixWorkerServer(str(args.socket), WorkerHandler) if args.socket else ThreadingHTTPServer((args.host, args.port), WorkerHandler)
     try:
         server.serve_forever()
     finally:

@@ -67,3 +67,41 @@ def build_release_manifest(*, source_revision: str, files: Mapping[str, str | Pa
             "public_key_fingerprint": public_key_fingerprint,
         })
     return manifest
+
+
+PRODUCTION_ARTIFACT_ROLES = frozenset({
+    "collector", "bpf-co-re", "sp1-guest", "sp1-host", "offline-verifier",
+    "collector-lockfile", "proof-lockfile", "systemd-unit", "coverage-declaration",
+})
+
+
+def validate_production_manifest(manifest: Mapping[str, object]) -> None:
+    from zro_attest.audit_v5 import validate_digest
+    if manifest.get("manifest_version") != "release-manifest-v2" or manifest.get("observer_version") != "observer-envelope-v2":
+        raise ValueError("production release requires v2 manifest and observer")
+    files = manifest.get("files")
+    roles = manifest.get("artifact_roles")
+    required = manifest.get("required_artifacts")
+    if not isinstance(files, dict) or not isinstance(roles, dict) or set(files) != set(roles):
+        raise ValueError("production artifact inventory mismatch")
+    if not isinstance(required, list) or any(not isinstance(name, str) for name in required) or sorted(required) != sorted(files):
+        raise ValueError("production required_artifacts mismatch")
+    if any(not isinstance(role, str) for role in roles.values()) or not PRODUCTION_ARTIFACT_ROLES.issubset(set(roles.values())):
+        raise ValueError("production release is missing required artifact roles")
+    for field in ("source_tree_digest", "public_key_fingerprint"):
+        validate_digest(manifest.get(field, ""))
+    for digest in files.values():
+        validate_digest(digest)
+    toolchain = manifest.get("build_toolchain")
+    if not isinstance(toolchain, dict) or not all(isinstance(toolchain.get(name), str) and toolchain[name] for name in ("rust", "clang", "bpftool")):
+        raise ValueError("production release must pin Rust, clang and bpftool versions")
+    lockfiles = manifest.get("dependency_lockfiles")
+    required_locks = {name for name, role in roles.items() if role in {"collector-lockfile", "proof-lockfile"}}
+    if not isinstance(lockfiles, list) or any(not isinstance(name, str) or name not in files for name in lockfiles) or not required_locks.issubset(set(lockfiles)):
+        raise ValueError("production lockfiles must be included as signed artifacts")
+    for field in ("build_instructions", "known_limitations"):
+        value = manifest.get(field)
+        if not isinstance(value, list) or not value or any(not isinstance(item, str) or not item for item in value):
+            raise ValueError("production release requires reproducible build instructions and limitations")
+    if manifest.get("coverage_scope") != "linux-request-v1" or not manifest.get("source_revision"):
+        raise ValueError("production coverage or source revision is missing")

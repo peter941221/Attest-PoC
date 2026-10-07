@@ -26,7 +26,8 @@ from inference_service.app import create_app
 from inference_service.service import finish_sp1_exchange, prepare_sp1_input
 from proxy.app import create_proxy_app
 from proxy.verifier import VerificationError, check_sp1_binding
-from zro_attest.audit_v4 import digest_audit_input, validate_audit_input
+from zro_attest.audit_v5 import digest_audit_input, validate_audit_input
+from tests.observer_fixtures import complete_coverage
 from zro_attest.binding import RequestContext
 from zro_attest.canonical import canonical_value, decode_json_object, response_commitment
 from zro_attest.config import load_manifest
@@ -44,7 +45,7 @@ async def _async_body(body):
 
 
 def fake_bundle(value):
-    return {**value, "bundle_version": "0.4.0", "proof_system": "sp1", "proof_system_version": "6.8.1", "proof_status": "ready", "proof_id": "proof-" + value["session_id"]}
+    return {**value, "bundle_version": "0.5.0", "proof_system": "sp1", "proof_system_version": "6.8.1", "proof_status": "ready", "proof_id": "proof-" + value["session_id"]}
 
 
 class EncodingTests(unittest.TestCase):
@@ -74,13 +75,14 @@ class EncodingTests(unittest.TestCase):
             decode_json_object(b'{"value":1}', limit=2)
 
 
-class AuditV4Tests(unittest.TestCase):
+class AuditV5Tests(unittest.TestCase):
     def setUp(self):
         self.context = RequestContext.create(PAYLOAD)
-        self.value, self.body = prepare_sp1_input(MODEL_DIGEST, RUNTIME_DIGEST, PAYLOAD, self.context.nonce, now=1000, audit_overrides=COUNTERS, response_body=BODY)
+        self.coverage = complete_coverage(self.context.commitment, BODY, network=1)
+        self.value, self.body = prepare_sp1_input(MODEL_DIGEST, RUNTIME_DIGEST, PAYLOAD, self.context.nonce, now=1000, audit_overrides=COUNTERS, response_body=BODY, coverage=self.coverage)
         self.bundle = fake_bundle(self.value)
-        self.headers, _, _ = finish_sp1_exchange(self.value, self.body, self.bundle)
-        self.trusted = {"model_manifest_digest": MODEL_DIGEST, "runtime_manifest_digest": RUNTIME_DIGEST}
+        self.headers, _, self.bundle = finish_sp1_exchange(self.value, self.body, self.bundle, coverage=self.coverage)
+        self.trusted = {"model_manifest_digest": MODEL_DIGEST, "runtime_manifest_digest": RUNTIME_DIGEST, "collector_binary_digest": "sha256:" + "0" * 64}
 
     def test_safe_input_and_allowed_network_are_valid(self):
         validate_audit_input(self.value)
@@ -105,8 +107,8 @@ class AuditV4Tests(unittest.TestCase):
             digest_audit_input({**self.value, "persistent_disk_writes": False})
 
     def test_python_rust_known_vector(self):
-        value = {**self.value, "session_id": "session-vector", "nonce": "c" * 64, "request_commitment": "sha256:" + "d" * 64, "response_commitment": "sha256:" + "e" * 64}
-        self.assertEqual(digest_audit_input(value), "sha256:feb54705bf212cee2a694033cd52f16c15967b6c03007446d52444ebc4186128")
+        value = {**self.value, "session_id": "session-vector", "nonce": "c" * 64, "request_commitment": "sha256:" + "d" * 64, "response_commitment": "sha256:" + "e" * 64, "coverage_commitment": "sha256:" + "f" * 64}
+        self.assertEqual(digest_audit_input(value), "sha256:9edb21a2c3ff11ddfe0b0e44615ecbf54f33389360cd7e69a9fa1ba7efa93aab")
 
     def test_response_substitution_is_rejected(self):
         with self.assertRaisesRegex(VerificationError, "Response commitment"):
@@ -136,11 +138,18 @@ class ObservationTests(unittest.TestCase):
             True,
             0,
             COUNTERS,
-            CoverageEnvelope("observer-envelope-v2", "request-id", (100,), 1.0, 2.0, 0, 3, (), ("linux-request-v1",), "ebpf-co-re", 1, 0, "test", "test", "test", "request", response_commitment(BODY), (("request_start", 1),), "sha256:" + "0" * 64, 0, 0, 100, 0, "test-worker-v1"),
+            CoverageEnvelope("observer-envelope-v2", "request-id", (100,), 1.0, 2.0, 0, 3, (), ("linux-request-v1",), "ebpf-co-re", 1, 0, "test", "test", "test", "request", response_commitment(BODY), (("request_start", 1),), "sha256:" + "0" * 64, 0, 0, 100, 1, "test-worker-v1", "kernel-inflight-v2", 0, True, syscall_abi_version="linux-syscall-v2", pending_mutations_at_end=0),
         )
 
     def test_complete_bound_observation_is_accepted(self):
         self.assertEqual(self.observation.require_complete("request", expected_collector_digest=self.collector_digest), COUNTERS)
+
+    def test_observer_identity_malformed_types_fail_as_observation_errors(self):
+        for field in ("collector_version", "kernel_release", "btf_fingerprint", "worker_generation", "collector_binary_digest"):
+            for value in (None, [], ["unexpected"], 1, True):
+                with self.subTest(field=field, value=value), self.assertRaises(ObservationError):
+                    coverage = replace(self.observation.coverage, **{field: value})
+                    replace(self.observation, coverage=coverage).require_complete("request", expected_collector_digest=self.collector_digest)
 
     def test_missing_or_dropped_observation_is_rejected(self):
         for changes in ({"complete": False}, {"complete": 1}, {"scope": "portable-probe-v1"}, {"dropped_events": 1}, {"dropped_events": False}):
@@ -226,6 +235,40 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(value["worker_pid"], 100)
         self.assertEqual(value["worker_generation"], "test-worker-v1")
         self.assertNotIn("body", value)
+
+    def test_kernel_boundary_requires_zero_inflight_and_explicit_drain_ack(self):
+        for fields in (
+            {"boundary_barrier_version": ""},
+            {"boundary_inflight": -1},
+            {"boundary_inflight": 1},
+            {"boundary_inflight": False},
+            {"boundary_drain_complete": False},
+            {"boundary_drain_complete": "true"},
+        ):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ObservationError, "kernel request boundary"):
+                replace(self.observation, coverage=replace(self.observation.coverage, **fields)).require_complete("request", expected_collector_digest=self.collector_digest)
+
+    def test_missing_boundary_fields_do_not_default_to_complete(self):
+        value = self.observation.coverage.as_dict()
+        for field in ("boundary_barrier_version", "boundary_inflight", "boundary_drain_complete"):
+            value.pop(field)
+        coverage = CoverageEnvelope.from_dict(value)
+        with self.assertRaisesRegex(ObservationError, "kernel request boundary"):
+            replace(self.observation, coverage=coverage).require_complete("request", expected_collector_digest=self.collector_digest)
+
+    def test_baseline_metadata_is_round_tripped_and_validated(self):
+        coverage = replace(self.observation.coverage, baseline_sequence_end=3, baseline_event_counts=(("file_open", 3),))
+        self.assertEqual(CoverageEnvelope.from_dict(coverage.as_dict()), coverage)
+        for counts in ({"file_open": -1}, {"file_open": True}, []):
+            with self.subTest(counts=counts), self.assertRaisesRegex(ObservationError, "baseline event counts"):
+                CoverageEnvelope.from_dict({**coverage.as_dict(), "baseline_event_counts": counts})
+        with self.assertRaisesRegex(ObservationError, "baseline event coverage"):
+            replace(self.observation, coverage=replace(coverage, baseline_sequence_end=True)).require_complete("request", expected_collector_digest=self.collector_digest)
+
+    def test_syscall_coverage_fields_cannot_be_omitted_or_fabricated(self):
+        for fields in ({"syscall_abi_version": ""}, {"pending_mutations_at_end": -1}, {"pending_mutations_at_end": 1}, {"pending_mutations_at_end": False}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ObservationError, "syscall return coverage"):
+                replace(self.observation, coverage=replace(self.observation.coverage, **fields)).require_complete("request", expected_collector_digest=self.collector_digest)
 
     def test_sequence_loss_and_worker_identity_block_strict_completion(self):
         with self.assertRaisesRegex(ObservationError, "sequence gap"):

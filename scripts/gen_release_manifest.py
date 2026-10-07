@@ -7,7 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from zro_attest.release_manifest import build_release_manifest, canonical_manifest, sign_manifest
+from zro_attest.release_manifest import build_release_manifest, canonical_manifest, sign_manifest, validate_production_manifest
 
 
 def parse_artifact(value: str) -> tuple[str, Path]:
@@ -63,6 +63,9 @@ def main() -> None:
     args = parser.parse_args()
     if bool(args.private_key_file) != bool(args.signature_output):
         parser.error("--private-key-file and --signature-output must be supplied together")
+    for label, assignments in (("artifacts", args.artifacts), ("roles", args.artifact_role), ("toolchains", args.toolchain)):
+        if len({name for name, _ in assignments}) != len(assignments):
+            parser.error("duplicate " + label + " assignment")
     files = dict(args.artifacts)
     roles = dict(args.artifact_role)
     if args.manifest_version == "release-manifest-v2":
@@ -74,6 +77,8 @@ def main() -> None:
         if not args.public_key_fingerprint:
             parser.error("release-manifest-v2 requires --public-key-fingerprint")
     manifest = build_release_manifest(source_revision=args.source_revision, files=files, coverage_scope=args.coverage_scope, build_instructions=args.build_instruction, known_limitations=args.limitation, manifest_version=args.manifest_version, release_id=args.release_id, source_tree_digest=args.source_tree_digest, build_toolchain=dict(args.toolchain), dependency_lockfiles=args.dependency_lockfile, artifact_roles=roles, public_key_fingerprint=args.public_key_fingerprint)
+    if args.manifest_version == "release-manifest-v2":
+        validate_production_manifest(manifest)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(canonical_manifest(manifest))
     if args.private_key_file:

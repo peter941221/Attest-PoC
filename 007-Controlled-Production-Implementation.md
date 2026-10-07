@@ -1,5 +1,8 @@
 # 受控生产观察器实现说明
 
+2026-10-07 更新：真实 Machine2 原生加载、八场景组件、20 次重复边界和请求外写入守卫已通过，最新证据见 011-Machine2-Request-Boundary-Acceptance.md。固定等待已替换为 BPF 回调在途屏障（确认已准入事件生产结束）和消费确认；worker 归属及请求外基线持续保留，后台风险使后续严格请求失败。这不是完整实现或生产验收完成标记；系统调用家族、成功返回语义、跨边界未结束系统调用、真实模型 HTTP/SP1、性能及客户独立验证仍待完成。严格 Gateway 通过 ZRO_WORKER_SOCKET 接入 collector 所属 worker；外部独立 SGLang 地址不能进入该严格路径。
+
+
 日期：2026-10-06
 
 本文记录已落地的“单租户、受控 Linux 主机、元数据级观察、同步 fail-closed”实现边界。它是实现说明，不把当前 WSL2 的能力探测写成真实内核验收。
@@ -243,3 +246,7 @@ python scripts/verify_release_manifest.py \
 - 观察器没有被恶意硬件或内核替换。
 
 这些边界必须出现在客户合同、部署手册和 release manifest 的 known limitations 中，而不是藏在实现细节里。
+
+2026-10-07 v0.5 更新：012-Syscall-Returns-and-Customer-Verification.md 和两份 012 JSON 是最新证据。真实 syscall entry/return、描述符分类、14 场景/20 边界和 SP1 覆盖包承诺绑定已通过组件检查。200 次轻量 Unix 样本性能未通过；真实模型、完整 HTTP/SP1 故障、ring saturation、正式客户密钥和客户独立验证仍缺少验收。旧 0.4 strict proof 不再被 0.5 客户端接受。生产状态保持 BLOCKED，不把组件 PASS 当作生产 PASS。
+
+最终更新见 013-Heartbeat-and-Offline-Request-Identity.md：15 个原生组件场景、迟到心跳超时保留、同连接心跳排空、客户 expected-nonce 和最新真实 SP1 绑定通过；轻量样本性能仍 FAIL（p99 +1681.60%，单核 CPU 7.96%），生产保持 BLOCKED。

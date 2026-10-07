@@ -32,6 +32,7 @@ pub fn main() {
         nonce: audit.nonce,
         request_commitment: audit.request_commitment,
         response_commitment: audit.response_commitment,
+        coverage_commitment: audit.coverage_commitment,
         audit_digest: audit.audit_digest,
         policy_version: audit.policy_version,
         issued_at: audit.issued_at,

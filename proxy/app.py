@@ -29,6 +29,7 @@ def create_proxy_app(*, upstream_client: httpx.AsyncClient | None = None, upstre
     configured = dict(trusted) if trusted is not None else {
         "model_manifest_digest": os.environ.get("ZRO_TRUSTED_MODEL_DIGEST", "sha256:model" if selected_mode == "diagnostic" else ""),
         "runtime_manifest_digest": os.environ.get("ZRO_TRUSTED_RUNTIME_DIGEST", "sha256:runtime" if selected_mode == "diagnostic" else ""),
+        "collector_binary_digest": os.environ.get("ZRO_TRUSTED_COLLECTOR_DIGEST", ""),
     }
     gate = SerialGate(waiting_capacity=waiting_capacity)
     replay_guard = ReplayGuard()
@@ -36,6 +37,8 @@ def create_proxy_app(*, upstream_client: httpx.AsyncClient | None = None, upstre
     def configure() -> None:
         if selected_mode == "strict":
             trusted_digests(configured)
+            from zro_attest.audit_v5 import validate_digest
+            validate_digest(configured.get("collector_binary_digest"))
             resolve_proof_command(verifier_command)
 
     @asynccontextmanager
@@ -46,7 +49,7 @@ def create_proxy_app(*, upstream_client: httpx.AsyncClient | None = None, upstre
         finally:
             replay_guard.close()
 
-    app = FastAPI(title="Zro Attest Proxy", version="0.4.0", lifespan=lifespan)
+    app = FastAPI(title="Zro Attest Proxy", version="0.5.0", lifespan=lifespan)
     app.state.admission = gate
     app.state.replay_guard = replay_guard
 

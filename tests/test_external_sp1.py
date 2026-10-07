@@ -14,7 +14,7 @@ class ExternalAuditSp1Tests(unittest.TestCase):
             "-c",
             (
                 "import json,sys; p=json.load(sys.stdin); "
-                "print(json.dumps({**p,'bundle_version':'0.4.0','proof_system':'sp1','proof_system_version':'6.8.1','proof_id':'proof-'+p['session_id'],"
+                "print(json.dumps({**p,'bundle_version':'0.5.0','proof_system':'sp1','proof_system_version':'6.8.1','proof_id':'proof-'+p['session_id'],"
                 "'session_id':p['session_id'],'proof_status':'ready',"
                 "'observed_disk':p['persistent_disk_writes']}))"
             ),

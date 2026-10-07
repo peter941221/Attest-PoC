@@ -1,0 +1,14 @@
+{
+  "acceptance_level": "same-host-path-independent-build",
+  "artifacts": {
+    "bpf-co-re": [
+      "sha256:5ec1f192df0547b1643933b7f14172422b13728726b06c478fc6319b72f1077c",
+      "sha256:5ec1f192df0547b1643933b7f14172422b13728726b06c478fc6319b72f1077c"
+    ],
+    "collector": [
+      "sha256:545407447738f183798a2afb6a50b62bbb3261dfd8ccf70f4e9efe295bd6f088",
+      "sha256:545407447738f183798a2afb6a50b62bbb3261dfd8ccf70f4e9efe295bd6f088"
+    ]
+  },
+  "status": "PASS"
+}

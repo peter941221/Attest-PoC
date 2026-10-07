@@ -1,6 +1,9 @@
 # Project Zro-Attest PoC
 
-This repository implements a controlled Zro verifiable zero-retention prototype. The v0.4.0 protocol binds request and response fingerprints, audit input, and validity window to the SP1 public commitment. This is not proof of truthful observation or hardware-level erasure.
+2026-10-07 native Linux update: Machine2 passed eight observer component scenarios, 20 repeated request boundaries and a request-external write rejection check. The collector now closes admission, waits for BPF callbacks, receives a ring-buffer drain acknowledgement and keeps a bounded idle baseline. See 011-Machine2-Request-Boundary-Acceptance.md and its metadata-only JSON report. Historical two-directory reproducibility is recorded in 010 for the previous revision, not the current artifacts. This is not production acceptance: successful-return/full-family syscall coverage, pending-syscall attribution, real-model HTTP/SP1 faults, performance and customer-independent release validation remain pending. Strict Unix-collector deployments require ZRO_WORKER_SOCKET and cannot call an external SGLang endpoint. Remote connections always use headless CLI.
+
+
+This repository implements a controlled Zro verifiable zero-retention prototype. The v0.5.0 protocol binds request/response fingerprints, the complete coverage-envelope fingerprint, audit input, and validity window to the SP1 public commitment. This is not proof of truthful observation or hardware-level erasure.
 
 For the approved 2026-10-06 roadmap, evidence, implementation status, and remaining boundaries, see `002-PoC-Hardening.md`. The recommended complete observer design is in `006-Complete-Observer-Plan.md`; the implemented controlled-production boundary is in `007-Controlled-Production-Implementation.md`.
 
@@ -213,7 +216,7 @@ wsl.exe -e bash /mnt/c/Projects/Moonmath-Projects/Attest-PoC/scripts/run_sglang_
 ```
 
 The launcher pins CUDA 13.0 nvcc, FLASHINFER_CUDA_ARCH_LIST=12.0f, loopback binding, Torch-native attention, PyTorch sampling, disabled Radix cache, and disabled CUDA Graphs. The CUDA 12.0 system compiler is incompatible with the installed FlashInfer JIT flags and must not be used for this runtime.
- The gateway returned real model content with `proof_status=ready`; the proxy then returned `X-Zro-Verification: verified`. This is controlled PoC evidence, not a production guarantee that model data cannot remain in GPU memory, drivers, swap, crash dumps, or hardware.
+ The historical PoC gateway returned real model content with `proof_status=ready`; its then-current proxy returned `X-Zro-Verification: verified`. This is not a v0.5 controlled-production result; a separately launched SGLang server cannot satisfy the current collector-owned Unix-worker strict boundary. This is controlled PoC evidence, not a production guarantee that model data cannot remain in GPU memory, drivers, swap, crash dumps, or hardware.
 
 For the first zero-retention experiment, keep SGLang conservative: use `stream=false`, disable prefix/Radix cache, do not enable LMCache or other external KV cache, avoid session-shared caches, and do not log request or response bodies. These settings reduce reuse and persistence paths; they do not prove that GPU memory or every driver-level buffer has been erased.
 
@@ -236,3 +239,18 @@ SGLang references:
 - OpenAI-compatible API and quickstart: https://github.com/sgl-project/sglang/blob/main/docs/docs/get-started/quickstart.mdx
 - Server arguments, including `--disable-radix-cache`: https://sglang.org/zh/advanced_features/server_arguments
 - Session radix cache behavior: https://github.com/sgl-project/sglang/blob/main/docs/docs/advanced_features/session_radix_cache.mdx
+
+
+## v0.5 Native Components and Offline Delivery
+
+See 012-Syscall-Returns-and-Customer-Verification.md for What/Why/How and 013-Heartbeat-and-Offline-Request-Identity.md for the final results. Machine2 passed fifteen real kernel component scenarios and twenty repeated request boundaries. The new 128-byte x86_64 ABI pairs syscall entry/return, counts actual successful bytes, distinguishes Unix IPC from file retention, and rejects pending/cross-boundary mutation uncertainty. Strict requires kernel-inflight-v2 and linux-syscall-v2.
+
+Real SP1 proving/verification binds the native envelope fingerprint; both simple substitution and substitution with recomputed outer digests fail. Evidence: 013-Machine2-Heartbeat-Boundary-Matrix.json and 013-SP1-Coverage-Binding.json; 012 remains historical. Test model/runtime digests in this component proof are placeholders, not evidence of real model execution.
+
+The 200-request lightweight Unix fixture benchmark failed: p99 +1681.60%, collector CPU 7.96% of one logical CPU. Complete envelopes had zero loss. This is not a real-model benchmark and must not be relabeled as one; production remains BLOCKED pending the controlled real model, full HTTP/SP1 faults, customer request set, formal keys and independent customer verification.
+
+Build the complete deterministic Python verifier code archive with python scripts/build_offline_verifier.py --output /release/offline-verifier.pyz. Run it outside the checkout using python -I /release/offline-verifier.pyz; it exposes the same arguments as scripts/verify_evidence_pack.py. Customer-controlled Python and pinned cryptography remain runtime prerequisites, not part of the archive digest. Sign the archive itself as the offline-verifier artifact, alongside the other eight required roles; do not sign only a thin entry script.
+
+The offline evidence CLI verifies customer-pinned Ed25519 signatures, every artifact digest, guest and collector identities, request/response/coverage/audit commitments, complete observation and actual SP1 proof. It does not claim an independent customer environment. Request/response inputs remain customer-owned and never enter the metadata evidence pack. Legacy strict 0.4 proofs are intentionally incompatible with 0.5; rebuild guest/host and update all verification clients together.
+
+Offline verification additionally requires --expected-nonce retained from the original customer request, not copied from the evidence. This distinguishes repeated identical request bodies and prevents a bundle from choosing its own freshness challenge. Fresh-response authorization expires after at most 300 seconds; offline means no vendor API dependency, not unlimited certificate validity.

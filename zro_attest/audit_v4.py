@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 from typing import Any, Mapping
 
-from zro_attest.binding import POLICY_VERSION, PROOF_TTL_SECONDS, validate_nonce
+from zro_attest.binding import PROOF_TTL_SECONDS, validate_nonce
+
+POLICY_VERSION = "0.4.0"
 
 STRING_FIELDS = ("session_id", "model_manifest_digest", "runtime_manifest_digest", "nonce", "request_commitment", "response_commitment", "policy_version")
 COUNTER_FIELDS = ("issued_at", "expires_at", "persistent_disk_writes", "network_egress_total", "network_egress_allowed", "network_egress_violations")

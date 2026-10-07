@@ -1,5 +1,10 @@
 # Zro-Attest Controlled Production Acceptance
 
+2026-10-07 gate update: an eight-case native-observer-component PASS is not a full HTTP/SP1 matrix. The gate separately requires --strict-http-matrix-report (or ZRO_STRICT_HTTP_MATRIX_REPORT), ZRO_BENCHMARK_REPORT and ZRO_CUSTOMER_VERIFICATION_REPORT. The full matrix must contain every required scenario and actual HTTP/SP1/body-release outcomes; benchmark fields must meet numeric thresholds and completeness; customer evidence must include pinned-key, artifact and proof checks plus all tamper negatives. All three reports must carry the same experiment_identity (source revision, kernel/BTF, collector/BPF, model and runtime identities). Missing inputs remain BLOCKED. These operational reports are not hardware attestation or proof of a truthful hostile host.
+
+The release-manifest-v2 CLI now requires all nine production artifact roles and pinned public-key verification of every file, exactly once. Three-role v2 draft packages no longer pass the production CLI. See 010-Machine2-Native-Observer-Acceptance.md for the historical component/reproducibility evidence and 011-Machine2-Request-Boundary-Acceptance.md for the newer callback barrier and idle-baseline checks. The latest matrix adds twenty repeated boundaries and a background-write rejection guard, but still reports native-observer-component and full_production_matrix_complete=false. Callback completion is not underlying syscall-return completion. Missing kernel-inflight-v1 barrier fields now block strict v2 validation.
+
+
 This document separates three claims that must not be conflated:
 
 ```text
@@ -134,3 +139,7 @@ python scripts/run_production_acceptance.py --report production-acceptance.json
 ```
 
 On Windows or WSL2 without BPF load permission it intentionally reports `PRODUCTION_ACCEPTANCE: BLOCKED` or `FAIL`; it never converts a build-only result into a production pass.
+
+2026-10-07 v0.5 更新：012-Syscall-Returns-and-Customer-Verification.md 和两份 012 JSON 是最新证据。真实 syscall entry/return、描述符分类、14 场景/20 边界和 SP1 覆盖包承诺绑定已通过组件检查。200 次轻量 Unix 样本性能未通过；真实模型、完整 HTTP/SP1 故障、ring saturation、正式客户密钥和客户独立验证仍缺少验收。旧 0.4 strict proof 不再被 0.5 客户端接受。生产状态保持 BLOCKED，不把组件 PASS 当作生产 PASS。
+
+最终更新见 013-Heartbeat-and-Offline-Request-Identity.md：15 个原生组件场景、迟到心跳超时保留、同连接心跳排空、客户 expected-nonce 和最新真实 SP1 绑定通过；轻量样本性能仍 FAIL（p99 +1681.60%，单核 CPU 7.96%），生产保持 BLOCKED。

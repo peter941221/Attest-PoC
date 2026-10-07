@@ -5,7 +5,7 @@ from scripts.check_docker_runtime import validate_evidence
 
 class DockerRuntimeTests(unittest.TestCase):
     def setUp(self):
-        self.evidence = {"application_version": "0.4.0", "uid": 100, "root_write_succeeded": False, "tmp_write_succeeded": True, "tmp_mount_type": "tmpfs", "capabilities": "0000000000000000", "no_new_privileges": "1", "core_limit": 0, "memory_limit": "134217728", "swap_limit": "0", "pids_limit": "64", "network_interfaces": ["lo"]}
+        self.evidence = {"application_version": "0.5.0", "uid": 100, "root_write_succeeded": False, "tmp_write_succeeded": True, "tmp_mount_type": "tmpfs", "capabilities": "0000000000000000", "no_new_privileges": "1", "core_limit": 0, "memory_limit": "134217728", "swap_limit": "0", "pids_limit": "64", "network_interfaces": ["lo"]}
 
     def test_actual_limits_are_accepted(self):
         validate_evidence(self.evidence)

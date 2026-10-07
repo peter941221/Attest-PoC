@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from zro_attest.release_manifest import file_digest, public_key_fingerprint, verify_manifest
+from zro_attest.release_manifest import file_digest, public_key_fingerprint, validate_production_manifest, verify_manifest
 
 
 def read_key(path: Path) -> bytes:
@@ -46,19 +46,12 @@ def main() -> None:
     if not isinstance(expected, dict):
         raise ValueError("release manifest files must be an object")
     if manifest.get("manifest_version") == "release-manifest-v2":
-        required = manifest.get("required_artifacts")
-        roles = manifest.get("artifact_roles")
-        toolchain = manifest.get("build_toolchain")
-        if not isinstance(required, list) or sorted(required) != sorted(expected):
-            raise ValueError("release manifest required_artifacts mismatch")
-        if not isinstance(roles, dict) or set(roles) != set(expected):
-            raise ValueError("release manifest artifact_roles mismatch")
-        if not {"collector", "bpf-co-re", "offline-verifier"}.issubset(set(roles.values())):
-            raise ValueError("release manifest is missing required production artifact roles")
-        if not isinstance(toolchain, dict):
-            raise ValueError("release manifest build_toolchain must be an object")
-        if manifest.get("observer_version") != "observer-envelope-v2":
-            raise ValueError("release manifest observer version mismatch")
+        validate_production_manifest(manifest)
+        if not args.expected_public_key_fingerprint:
+            raise ValueError("production verification requires a customer-pinned public key fingerprint")
+        names = [name for name, _ in args.artifacts]
+        if len(names) != len(set(names)) or set(names) != set(expected):
+            raise ValueError("every production artifact must be supplied exactly once for digest verification")
         actual_fingerprint = public_key_fingerprint(public_key)
         if manifest.get("public_key_fingerprint") != actual_fingerprint:
             raise ValueError("release manifest public key fingerprint mismatch")

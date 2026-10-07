@@ -43,6 +43,7 @@ fn sample_input() -> AuditInput {
         nonce: "00".repeat(32),
         request_commitment: format!("sha256:{}", "c".repeat(64)),
         response_commitment: format!("sha256:{}", "d".repeat(64)),
+        coverage_commitment: format!("sha256:{}", "f".repeat(64)),
         audit_digest: "sha256:audit".to_string(),
         policy_version: BUNDLE_VERSION.to_string(),
         persistent_disk_writes: 0,
@@ -125,6 +126,7 @@ async fn prove(input: AuditInput) -> Result<(), Box<dyn Error>> {
         nonce: input.nonce,
         request_commitment: input.request_commitment,
         response_commitment: input.response_commitment,
+        coverage_commitment: input.coverage_commitment,
         policy_version: input.policy_version,
         model_manifest_digest: input.model_manifest_digest,
         runtime_manifest_digest: input.runtime_manifest_digest,
@@ -189,6 +191,7 @@ async fn verify(bundle: ProofBundle) -> Result<(), Box<dyn Error>> {
         || commitment.nonce != bundle.nonce
         || commitment.request_commitment != bundle.request_commitment
         || commitment.response_commitment != bundle.response_commitment
+        || commitment.coverage_commitment != bundle.coverage_commitment
         || commitment.issued_at != bundle.issued_at
         || commitment.expires_at != bundle.expires_at
         || commitment.audit_digest != bundle.audit_digest

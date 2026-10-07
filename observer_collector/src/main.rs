@@ -94,20 +94,23 @@ mod ebpf {
     use std::env;
     use std::fs;
     use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::net::UnixStream;
+    use std::os::unix::process::CommandExt;
     use std::path::Path;
     use std::process::{Child, Command, Stdio};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread::{self, JoinHandle};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const HEARTBEAT_TIMEOUT_NS: u64 = 5_000_000_000;
     const EVENT_CAPACITY: u64 = 4096;
-    const DRAIN_WINDOW: Duration = Duration::from_millis(100);
+    const BOUNDARY_TIMEOUT: Duration = Duration::from_secs(2);
 
     pub struct WorkerSupervisor {
         child: Mutex<Child>,
+        pidfd: OwnedFd,
         pid: u32,
         start_time: u64,
         generation: String,
@@ -137,13 +140,46 @@ mod ebpf {
             let mut process = Command::new(executable);
             process
                 .args(&argv[1..])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("PYTHONDONTWRITEBYTECODE", "1")
+                .process_group(0)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            let child = process
+            unsafe {
+                process.pre_exec(|| {
+                    if libc::prctl(
+                        libc::PR_CAP_AMBIENT,
+                        libc::PR_CAP_AMBIENT_CLEAR_ALL,
+                        0,
+                        0,
+                        0,
+                    ) != 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                    let header = [0x20080522_u32, 0];
+                    let capabilities = [0_u32; 6];
+                    if libc::syscall(libc::SYS_capset, header.as_ptr(), capabilities.as_ptr()) != 0
+                    {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let mut child = process
                 .spawn()
                 .map_err(|error| format!("failed to start supervised worker: {error}"))?;
             let pid = child.id();
+            let descriptor = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+            if descriptor < 0 {
+                let error = io::Error::last_os_error();
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("cannot establish worker pidfd identity: {error}"));
+            }
+            let pidfd = unsafe { OwnedFd::from_raw_fd(descriptor as i32) };
             let start_time = match process_start_time(pid) {
                 Ok(value) => value,
                 Err(error) => {
@@ -156,6 +192,7 @@ mod ebpf {
             let generation = format!("worker-{pid}-{start_time}");
             Ok(Some(Arc::new(Self {
                 child: Mutex::new(child),
+                pidfd,
                 pid,
                 start_time,
                 generation,
@@ -163,6 +200,14 @@ mod ebpf {
         }
 
         fn ready(&self) -> bool {
+            let mut descriptor = libc::pollfd {
+                fd: self.pidfd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            if unsafe { libc::poll(&mut descriptor, 1, 0) } != 0 {
+                return false;
+            }
             self.child
                 .lock()
                 .map(|mut child| {
@@ -179,11 +224,56 @@ mod ebpf {
         fn drop(&mut self) {
             if let Ok(mut child) = self.child.lock() {
                 if child.try_wait().ok().flatten().is_none() {
+                    unsafe {
+                        libc::kill(-(self.pid as i32), libc::SIGKILL);
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
                 }
             }
         }
+    }
+
+    fn owned_worker_tasks(root_pid: u32) -> Result<BTreeSet<u32>, String> {
+        let mut pids = BTreeSet::new();
+        let mut processes = vec![root_pid];
+        let mut visited = BTreeSet::new();
+        while let Some(pid) = processes.pop() {
+            if !visited.insert(pid) {
+                continue;
+            }
+            let tasks = match fs::read_dir(format!("/proc/{pid}/task")) {
+                Ok(tasks) => tasks,
+                Err(error) if pid != root_pid && error.kind() == io::ErrorKind::NotFound => {
+                    continue
+                }
+                Err(error) => return Err(error.to_string()),
+            };
+            for task in tasks {
+                let task = task.map_err(|error| error.to_string())?;
+                let tid: u32 = task
+                    .file_name()
+                    .to_string_lossy()
+                    .parse()
+                    .map_err(|_| "invalid task id")?;
+                pids.insert(tid);
+                if pids.len() > 1024 {
+                    return Err("worker task tree exceeds capacity".to_owned());
+                }
+                let children = match fs::read_to_string(task.path().join("children")) {
+                    Ok(children) => children,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        pids.remove(&tid);
+                        continue;
+                    }
+                    Err(error) => return Err(error.to_string()),
+                };
+                for child in children.split_whitespace() {
+                    processes.push(child.parse().map_err(|_| "invalid child id")?);
+                }
+            }
+        }
+        Ok(pids)
     }
 
     fn process_start_time(pid: u32) -> Result<u64, String> {
@@ -199,6 +289,44 @@ mod ebpf {
             .ok_or_else(|| "worker start time is missing".to_owned())?
             .parse::<u64>()
             .map_err(|error| format!("invalid worker start time: {error}"))
+    }
+
+    fn owns_worker_socket(root_pid: u32, socket_path: &str) -> Result<bool, String> {
+        if !Path::new(socket_path).is_absolute() || socket_path.chars().any(char::is_whitespace) {
+            return Err("worker socket must be an absolute path without whitespace".into());
+        }
+        let table = fs::read_to_string("/proc/net/unix").map_err(|error| error.to_string())?;
+        let inodes: BTreeSet<String> = table
+            .lines()
+            .skip(1)
+            .filter_map(|line| {
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                (fields.len() == 8 && fields[3] == "00010000" && fields[7] == socket_path)
+                    .then(|| format!("socket:[{}]", fields[6]))
+            })
+            .collect();
+        if inodes.is_empty() {
+            return Ok(false);
+        }
+        for pid in owned_worker_tasks(root_pid)? {
+            let entries = match fs::read_dir(format!("/proc/{pid}/fd")) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.to_string()),
+            };
+            for entry in entries {
+                let path = entry.map_err(|error| error.to_string())?.path();
+                match fs::read_link(path) {
+                    Ok(target) if inodes.contains(target.to_string_lossy().as_ref()) => {
+                        return Ok(true)
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
+        }
+        Ok(false)
     }
 
     #[repr(C)]
@@ -218,17 +346,25 @@ mod ebpf {
         remote_port: u16,
         reserved: u16,
         remote_ipv6: [u8; 16],
+        operation_id: u64,
+        syscall_id: u64,
+        syscall_result: i64,
+        origin_generation: u64,
+        phase: u32,
+        descriptor_kind: u32,
     }
 
     struct ActiveRequest {
         request_id: String,
         request_digest: String,
         started_ns: u64,
+        closed_ns: Option<u64>,
         last_heartbeat_ns: u64,
         heartbeat_count: u64,
         next_sequence: u64,
         sequence_gap_count: u64,
         event_count: u64,
+        pending_events: BTreeMap<u64, ObserverEvent>,
         pids: BTreeSet<u32>,
         dropped_reasons: BTreeSet<String>,
         overflow_count: u64,
@@ -248,6 +384,12 @@ mod ebpf {
         kernel_release: String,
         btf_fingerprint: String,
         collector_binary_digest: String,
+        live_pids: BTreeSet<u32>,
+        baseline_next_sequence: u64,
+        baseline_pending: BTreeMap<u64, ObserverEvent>,
+        baseline_event_counts: BTreeMap<String, u64>,
+        baseline_lost_events: u64,
+        syscall_entries: BTreeMap<(u32, u64), ObserverEvent>,
     }
 
     impl RuntimeState {
@@ -264,6 +406,12 @@ mod ebpf {
                 kernel_release,
                 btf_fingerprint,
                 collector_binary_digest,
+                live_pids: BTreeSet::new(),
+                baseline_next_sequence: 0,
+                baseline_pending: BTreeMap::new(),
+                baseline_event_counts: BTreeMap::new(),
+                baseline_lost_events: 0,
+                syscall_entries: BTreeMap::new(),
             }
         }
 
@@ -290,16 +438,22 @@ mod ebpf {
             if request_id.is_empty() || request_digest.is_empty() || root_pid == 0 {
                 return Err("invalid begin request".to_owned());
             }
+            if !self.global_dropped_reasons.is_empty() {
+                return Err("observer has unresolved baseline or runtime failures".to_owned());
+            }
+            self.live_pids.insert(root_pid);
             let timestamp = monotonic_ns()?;
             self.active = Some(ActiveRequest {
                 request_id,
                 request_digest,
                 started_ns: timestamp,
+                closed_ns: None,
                 last_heartbeat_ns: timestamp,
                 heartbeat_count: 0,
                 next_sequence: 0,
                 sequence_gap_count: 0,
                 event_count: 0,
+                pending_events: BTreeMap::new(),
                 pids: BTreeSet::from([root_pid]),
                 dropped_reasons: self.global_dropped_reasons.clone(),
                 overflow_count: 0,
@@ -316,6 +470,10 @@ mod ebpf {
 
         fn heartbeat(&mut self, request_id: &str) -> Result<(), String> {
             let timestamp = monotonic_ns()?;
+            self.record_heartbeat(request_id, timestamp)
+        }
+
+        fn record_heartbeat(&mut self, request_id: &str, timestamp: u64) -> Result<(), String> {
             let active = self
                 .active
                 .as_mut()
@@ -325,6 +483,10 @@ mod ebpf {
             }
             if timestamp < active.last_heartbeat_ns {
                 active.dropped_reasons.insert("clock_regression".to_owned());
+            } else if timestamp.saturating_sub(active.last_heartbeat_ns) > HEARTBEAT_TIMEOUT_NS {
+                active
+                    .dropped_reasons
+                    .insert("heartbeat_timeout".to_owned());
             }
             active.last_heartbeat_ns = timestamp;
             active.heartbeat_count += 1;
@@ -332,6 +494,207 @@ mod ebpf {
         }
 
         fn record_event(&mut self, event: ObserverEvent) {
+            if event.reserved > 1 {
+                self.mark_failure("malformed_event");
+                return;
+            }
+            if event.request_generation == 0 {
+                self.record_baseline(event);
+                return;
+            }
+            let Some(active) = self.active.as_mut() else {
+                self.mark_failure("event_outside_request");
+                return;
+            };
+            if event.request_generation != active.request_generation
+                || event.monotonic_ns < active.started_ns
+            {
+                active
+                    .dropped_reasons
+                    .insert("request_generation_mismatch".to_owned());
+                return;
+            }
+            if event.sequence < active.next_sequence
+                || active.pending_events.contains_key(&event.sequence)
+            {
+                active.dropped_reasons.insert("sequence_replay".to_owned());
+                return;
+            }
+            if active.event_count + active.pending_events.len() as u64 >= EVENT_CAPACITY {
+                active.overflow_count += 1;
+                active.dropped_reasons.insert("buffer_overflow".to_owned());
+                return;
+            }
+            active.pending_events.insert(event.sequence, event);
+            loop {
+                let next = self
+                    .active
+                    .as_mut()
+                    .and_then(|active| active.pending_events.remove(&active.next_sequence));
+                match next {
+                    Some(event) => self.record_ordered_event(event),
+                    None => break,
+                }
+            }
+        }
+
+        fn record_baseline(&mut self, event: ObserverEvent) {
+            if event.sequence < self.baseline_next_sequence
+                || self.baseline_pending.contains_key(&event.sequence)
+            {
+                self.mark_failure("baseline_sequence_replay");
+                return;
+            }
+            if self.baseline_pending.len() >= EVENT_CAPACITY as usize {
+                self.mark_failure("baseline_buffer_overflow");
+                return;
+            }
+            self.baseline_pending.insert(event.sequence, event);
+            while let Some(event) = self.baseline_pending.remove(&self.baseline_next_sequence) {
+                self.baseline_next_sequence = self.baseline_next_sequence.saturating_add(1);
+                if !self.live_pids.contains(&event.pid) {
+                    self.mark_failure("baseline_unowned_process");
+                    continue;
+                }
+                if let Err(reason) = self.update_live_tree(&event) {
+                    self.mark_failure(reason);
+                    continue;
+                }
+                self.record_syscall_metadata(&event, true);
+                let Some(kind) = event_kind(&event) else {
+                    self.mark_failure("unknown_event_kind");
+                    continue;
+                };
+                let counter = self
+                    .baseline_event_counts
+                    .entry(kind.to_owned())
+                    .or_default();
+                *counter = counter.saturating_add(1);
+                if is_retention_risk(&event) {
+                    self.mark_failure(if event.reserved == 1 {
+                        "boundary_activity"
+                    } else {
+                        "background_activity"
+                    });
+                }
+            }
+        }
+
+        fn update_live_tree(&mut self, event: &ObserverEvent) -> Result<(), &'static str> {
+            if event.kind == 1 {
+                if event.parent_pid != event.pid
+                    || event.value == 0
+                    || event.value > u32::MAX as u64
+                {
+                    return Err("fork_parent_mismatch");
+                }
+                if self.live_pids.len() >= 1024 {
+                    return Err("owned_pid_capacity");
+                }
+                self.live_pids.insert(event.value as u32);
+            } else if event.kind == 3 {
+                self.live_pids.remove(&event.pid);
+            }
+            Ok(())
+        }
+
+        fn record_syscall_metadata(&mut self, event: &ObserverEvent, baseline: bool) {
+            if event.phase == 0 {
+                if !matches!(event.kind, 1..=3) || event.operation_id != 0 {
+                    self.mark_failure("malformed_syscall_phase");
+                }
+                return;
+            }
+            if event.operation_id == 0 || !matches!(event.phase, 1 | 2) || event.descriptor_kind > 6
+            {
+                self.mark_failure("malformed_syscall_phase");
+                return;
+            }
+            let key = (event.pid, event.operation_id);
+            if event.phase == 1 {
+                if event.origin_generation != event.request_generation
+                    || self.syscall_entries.contains_key(&key)
+                {
+                    self.mark_failure("syscall_entry_mismatch");
+                    return;
+                }
+                if self.syscall_entries.len() >= 4096 {
+                    self.mark_failure("pending_syscall_capacity");
+                    return;
+                }
+                self.syscall_entries.insert(key, *event);
+                if event.kind == 90 {
+                    self.mark_failure("unsupported_mutation_syscall");
+                }
+                if matches!(event.kind, 11 | 12 | 24) && matches!(event.descriptor_kind, 0 | 5 | 6)
+                {
+                    self.mark_failure("unclassified_write_descriptor");
+                }
+                return;
+            }
+            let Some(entry) = self.syscall_entries.remove(&key) else {
+                self.mark_failure("orphan_syscall_return");
+                return;
+            };
+            if entry.syscall_id != event.syscall_id
+                || entry.kind != event.kind
+                || entry.origin_generation != event.origin_generation
+                || entry.value != event.value
+                || entry.descriptor_kind != event.descriptor_kind
+            {
+                self.mark_failure("syscall_return_mismatch");
+                return;
+            }
+            if event.origin_generation != event.request_generation && is_retention_risk(&entry) {
+                self.mark_failure("cross_boundary_syscall");
+            }
+            let counts = if baseline {
+                &mut self.baseline_event_counts
+            } else if let Some(active) = self.active.as_mut() {
+                &mut active.event_counts
+            } else {
+                return;
+            };
+            *counts.entry("completed_syscalls".into()).or_default() += 1;
+            if event.syscall_result < 0 {
+                *counts.entry("syscall_failures".into()).or_default() += 1;
+                return;
+            }
+            let bytes = event.syscall_result as u64;
+            if matches!(event.kind, 11 | 12) {
+                let name = match event.descriptor_kind {
+                    1 => "successful_write_bytes",
+                    2 => "successful_ipc_write_bytes",
+                    3 => "successful_network_send_bytes",
+                    4 => "discarded_write_bytes",
+                    _ => return,
+                };
+                *counts.entry(name.into()).or_default() += bytes;
+            } else if event.kind == 24 {
+                let name = if event.descriptor_kind == 2 {
+                    "successful_ipc_write_bytes"
+                } else {
+                    "successful_network_send_bytes"
+                };
+                *counts.entry(name.into()).or_default() += bytes;
+            }
+        }
+
+        fn check_baseline(&mut self, watermark: u64, lost_events: u64) {
+            if self.baseline_next_sequence < watermark {
+                self.mark_failure("baseline_sequence_gap");
+            }
+            if lost_events > self.baseline_lost_events {
+                self.mark_failure("kernel_event_loss");
+            }
+            self.baseline_lost_events = lost_events;
+        }
+
+        fn record_ordered_event(&mut self, event: ObserverEvent) {
+            self.record_syscall_metadata(&event, false);
+            if let Err(reason) = self.update_live_tree(&event) {
+                self.mark_failure(reason);
+            }
             let Some(active) = self.active.as_mut() else {
                 return;
             };
@@ -377,37 +740,22 @@ mod ebpf {
             if event.kind == 1 && event.value > 0 && event.value <= u32::MAX as u64 {
                 active.pids.insert(event.value as u32);
             }
-            let kind = match event.kind {
-                1 => "process_fork",
-                2 => "process_exec",
-                3 => "process_exit",
-                10 if event.flags & 0x3 != 0
-                    || event.flags & 0x40 != 0
-                    || event.flags & 0x200 != 0 =>
-                {
-                    "file_open_write_intent"
-                }
-                10 => "file_open",
-                11 | 12 => "file_write",
-                13 => "file_rename",
-                14 => "file_unlink",
-                20 => "network_connect",
-                21 => "network_bind",
-                22 => "network_listen",
-                23 => "network_accept",
-                _ => {
-                    active
-                        .dropped_reasons
-                        .insert("unknown_event_kind".to_owned());
-                    return;
-                }
+            let Some(kind) = event_kind(&event) else {
+                active
+                    .dropped_reasons
+                    .insert("unknown_event_kind".to_owned());
+                return;
             };
             active.event_count += 1;
             if sequence_matches {
                 active.next_sequence = active.next_sequence.saturating_add(1);
             }
             *active.event_counts.entry(kind.to_owned()).or_default() += 1;
-            if event.kind == 20 && is_external_network(&event) {
+            if event.phase == 1
+                && (event.kind == 20
+                    || (matches!(event.kind, 11 | 12 | 24) && event.descriptor_kind == 3))
+                && is_external_network(&event)
+            {
                 *active
                     .event_counts
                     .entry("external_connect".to_owned())
@@ -420,8 +768,9 @@ mod ebpf {
             request_id: String,
             response_digest: String,
             lost_events: Option<u64>,
+            generated_events: Option<u64>,
         ) -> Result<Value, String> {
-            let timestamp = monotonic_ns()?;
+            let now = monotonic_ns()?;
             let mut active = self
                 .active
                 .take()
@@ -430,7 +779,11 @@ mod ebpf {
                 self.active = Some(active);
                 return Err("request id does not match active collector request".to_owned());
             }
-            if timestamp.saturating_sub(active.last_heartbeat_ns) > HEARTBEAT_TIMEOUT_NS {
+            let timestamp = active.closed_ns.unwrap_or(now);
+            if timestamp <= active.started_ns {
+                active.dropped_reasons.insert("clock_regression".to_owned());
+            }
+            if now.saturating_sub(active.last_heartbeat_ns) > HEARTBEAT_TIMEOUT_NS {
                 active
                     .dropped_reasons
                     .insert("heartbeat_timeout".to_owned());
@@ -456,6 +809,17 @@ mod ebpf {
                     .dropped_reasons
                     .insert("stats_unavailable".to_owned());
             }
+            if let Some(generated) = generated_events {
+                if generated != active.next_sequence {
+                    active.sequence_gap_count = generated
+                        .saturating_sub(active.event_count + active.pending_events.len() as u64);
+                    active.dropped_reasons.insert("sequence_gap".to_owned());
+                }
+            } else {
+                active
+                    .dropped_reasons
+                    .insert("sequence_counter_unavailable".to_owned());
+            }
             Ok(json!({
                 "observer_version": "observer-envelope-v2",
                 "request_id": active.request_id,
@@ -463,9 +827,9 @@ mod ebpf {
                 "monotonic_start": active.started_ns as f64 / 1_000_000_000.0,
                 "monotonic_end": timestamp as f64 / 1_000_000_000.0,
                 "sequence_start": 0,
-                "sequence_end": active.next_sequence,
+                "sequence_end": generated_events.unwrap_or(active.next_sequence),
                 "sequence_gap_count": active.sequence_gap_count,
-                "dropped_events": active.overflow_count.saturating_add(active.sequence_gap_count),
+                "dropped_events": active.overflow_count.max(active.sequence_gap_count),
                 "dropped_reasons": active.dropped_reasons.into_iter().collect::<Vec<_>>(),
                 "coverage_scope": ["linux-request-v1"],
                 "event_source": "ebpf-co-re",
@@ -481,6 +845,9 @@ mod ebpf {
                 "worker_pid": active.worker_pid,
                 "worker_start_time": active.worker_start_time,
                 "worker_generation": active.worker_generation,
+                "baseline_sequence_end": self.baseline_next_sequence,
+                "syscall_abi_version": "linux-syscall-v2",
+                "baseline_event_counts": self.baseline_event_counts,
             }))
         }
     }
@@ -491,6 +858,10 @@ mod ebpf {
         request_control_map: MapHandle,
         event_sequence_map: MapHandle,
         owned_pids_map: MapHandle,
+        inflight_map: MapHandle,
+        pending_syscalls_map: MapHandle,
+        drain_requested: Arc<AtomicU64>,
+        drain_completed: Arc<AtomicU64>,
         worker: Option<Arc<WorkerSupervisor>>,
         stop: Arc<AtomicBool>,
         poll_thread: Option<JoinHandle<()>>,
@@ -566,6 +937,33 @@ mod ebpf {
                 btf_fingerprint,
                 collector_binary_digest,
             )));
+            let inflight_map_ref = object
+                .maps()
+                .find(|map| map.name() == "inflight")
+                .ok_or("BPF object is missing inflight map")?;
+            let inflight_map =
+                MapHandle::try_from(&inflight_map_ref).map_err(|error| error.to_string())?;
+            let pending_map_ref = object
+                .maps()
+                .find(|map| map.name() == "pending_syscalls")
+                .ok_or("BPF object is missing pending syscalls map")?;
+            let pending_syscalls_map =
+                MapHandle::try_from(&pending_map_ref).map_err(|error| error.to_string())?;
+            request_control_map
+                .update(&[0_u8; 4], &[0_u8; 16], MapFlags::ANY)
+                .map_err(|error| error.to_string())?;
+            if let Some(worker) = &worker {
+                let pids = owned_worker_tasks(worker.pid)?;
+                state
+                    .lock()
+                    .map_err(|_| "collector state poisoned")?
+                    .live_pids = pids.clone();
+                for pid in pids {
+                    owned_pids_map
+                        .update(&pid.to_ne_bytes(), &1_u64.to_ne_bytes(), MapFlags::ANY)
+                        .map_err(|error| error.to_string())?;
+                }
+            }
             let callback_state = Arc::clone(&state);
             let mut ring_buffer = RingBufferBuilder::new();
             ring_buffer
@@ -590,17 +988,32 @@ mod ebpf {
             let stop = Arc::new(AtomicBool::new(false));
             let poll_stop = Arc::clone(&stop);
             let poll_state = Arc::clone(&state);
+            let drain_requested = Arc::new(AtomicU64::new(0));
+            let drain_completed = Arc::new(AtomicU64::new(0));
+            let poll_requested = Arc::clone(&drain_requested);
+            let poll_completed = Arc::clone(&drain_completed);
             let poll_thread = thread::Builder::new()
                 .name("zro-ebpf-ringbuf".to_owned())
                 .spawn(move || {
                     let _links = links;
                     while !poll_stop.load(Ordering::Relaxed) {
-                        if let Err(error) = ring_buffer.poll(Duration::from_millis(100)) {
+                        if let Err(error) = ring_buffer.poll(Duration::from_millis(10)) {
                             if let Ok(mut state) = poll_state.lock() {
                                 state.mark_failure("ring_buffer_poll_error");
                             }
                             eprintln!("zro collector ring buffer stopped: {error}");
                             break;
+                        }
+                        let ticket = poll_requested.load(Ordering::Acquire);
+                        if ticket > poll_completed.load(Ordering::Relaxed) {
+                            if let Err(error) = ring_buffer.consume() {
+                                if let Ok(mut state) = poll_state.lock() {
+                                    state.mark_failure("ring_buffer_drain_error");
+                                }
+                                eprintln!("zro collector drain stopped: {error}");
+                                break;
+                            }
+                            poll_completed.store(ticket, Ordering::Release);
                         }
                     }
                 })
@@ -611,6 +1024,10 @@ mod ebpf {
                 request_control_map,
                 event_sequence_map,
                 owned_pids_map,
+                inflight_map,
+                pending_syscalls_map,
+                drain_requested,
+                drain_completed,
                 worker,
                 stop,
                 poll_thread: Some(poll_thread),
@@ -637,37 +1054,135 @@ mod ebpf {
             )
         }
 
-        fn set_request_maps(&self, root_pid: u32, generation: u64) -> Result<(), String> {
-            let key = [0_u8; 4];
+        fn set_request_maps(
+            &self,
+            root_pid: u32,
+            generation: u64,
+            pids: &BTreeSet<u32>,
+        ) -> Result<(), String> {
+            for pid in pids {
+                if self
+                    .owned_pids_map
+                    .lookup(&pid.to_ne_bytes(), MapFlags::ANY)
+                    .map_err(|error| error.to_string())?
+                    .is_none()
+                {
+                    return Err("worker task is missing from kernel owned tree".into());
+                }
+            }
+            self.event_sequence_map
+                .update(&[0_u8; 4], &0_u64.to_ne_bytes(), MapFlags::ANY)
+                .map_err(|error| error.to_string())?;
+            self.set_gate(1, root_pid, generation)
+        }
+
+        fn set_gate(&self, mode: u32, root_pid: u32, generation: u64) -> Result<(), String> {
             let mut control = [0_u8; 16];
+            control[0..4].copy_from_slice(&mode.to_ne_bytes());
             control[4..8].copy_from_slice(&root_pid.to_ne_bytes());
             control[8..16].copy_from_slice(&generation.to_ne_bytes());
             self.request_control_map
-                .update(&key, &control, MapFlags::ANY)
-                .map_err(|error| format!("failed to clear request filter: {error}"))?;
-            self.event_sequence_map
-                .update(&key, &0_u64.to_ne_bytes(), MapFlags::ANY)
-                .map_err(|error| format!("failed to reset event sequence: {error}"))?;
-            self.owned_pids_map
-                .update(
-                    &root_pid.to_ne_bytes(),
-                    &generation.to_ne_bytes(),
-                    MapFlags::ANY,
-                )
-                .map_err(|error| format!("failed to register worker PID: {error}"))?;
-            control[0..4].copy_from_slice(&1_u32.to_ne_bytes());
-            self.request_control_map
-                .update(&key, &control, MapFlags::ANY)
-                .map_err(|error| format!("failed to activate request filter: {error}"))?;
+                .update(&[0_u8; 4], &control, MapFlags::ANY)
+                .map_err(|error| format!("failed to replace request gate: {error}"))
+        }
+
+        fn close_and_drain(&self) -> Result<(), String> {
+            self.set_gate(2, 0, 0)?;
+            let deadline = Instant::now() + BOUNDARY_TIMEOUT;
+            wait_for_boundary(deadline, "kernel_barrier_timeout", || {
+                let raw = self
+                    .inflight_map
+                    .lookup(&[0_u8; 4], MapFlags::ANY)
+                    .map_err(|error| error.to_string())?
+                    .ok_or("missing inflight counter")?;
+                let count =
+                    u64::from_ne_bytes(raw.try_into().map_err(|_| "invalid inflight counter")?);
+                Ok(count == 0)
+            })?;
+            let baseline_watermark = self.baseline_counter()?;
+            let ticket = self.drain_requested.fetch_add(1, Ordering::AcqRel) + 1;
+            wait_for_boundary(deadline, "ring_buffer_drain_timeout", || {
+                Ok(self.drain_completed.load(Ordering::Acquire) >= ticket)
+            })?;
+            let lost_events = self.stats_counter()?;
+            self.state
+                .lock()
+                .map_err(|_| "collector state poisoned")?
+                .check_baseline(baseline_watermark, lost_events);
             Ok(())
         }
 
+        fn fail_boundary(&self, reason: &str) {
+            if let Ok(mut state) = self.state.lock() {
+                state.mark_failure(reason);
+            }
+        }
+
+        fn pending_mutations(&self, generation: u64) -> Result<u64, String> {
+            let mut count = 0_u64;
+            for key in self.pending_syscalls_map.keys() {
+                let Some(raw) = self
+                    .pending_syscalls_map
+                    .lookup(&key, MapFlags::ANY)
+                    .map_err(|error| error.to_string())?
+                else {
+                    continue;
+                };
+                if raw.len() != std::mem::size_of::<ObserverEvent>() {
+                    return Err("pending syscall ABI mismatch".into());
+                }
+                let event =
+                    unsafe { std::ptr::read_unaligned(raw.as_ptr() as *const ObserverEvent) };
+                if event.origin_generation == generation && is_retention_risk(&event) {
+                    count += 1;
+                }
+            }
+            Ok(count)
+        }
+
+        fn baseline_counter(&self) -> Result<u64, String> {
+            let raw = self
+                .event_sequence_map
+                .lookup(&1_u32.to_ne_bytes(), MapFlags::ANY)
+                .map_err(|error| error.to_string())?
+                .ok_or("missing baseline counter")?;
+            Ok(u64::from_ne_bytes(
+                raw.try_into().map_err(|_| "invalid baseline counter")?,
+            ))
+        }
+
+        fn sequence_counter(&self) -> Result<u64, String> {
+            let raw = self
+                .event_sequence_map
+                .lookup(&[0_u8; 4], MapFlags::ANY)
+                .map_err(|error| error.to_string())?
+                .ok_or("sequence counter missing")?;
+            Ok(u64::from_ne_bytes(
+                raw.try_into()
+                    .map_err(|_| "invalid sequence counter size")?,
+            ))
+        }
+
+        pub fn observer_ready(&self) -> bool {
+            !self.stop.load(Ordering::Acquire)
+                && self
+                    .state
+                    .lock()
+                    .map(|state| state.global_dropped_reasons.is_empty())
+                    .unwrap_or(false)
+        }
+
+        pub fn identity(&self) -> Value {
+            match self.state.lock() {
+                Ok(state) => {
+                    json!({"collector_binary_digest": state.collector_binary_digest, "btf_fingerprint": state.btf_fingerprint, "kernel_release": state.kernel_release, "coverage_scope": ["linux-request-v1"], "baseline_sequence_end": state.baseline_next_sequence, "baseline_event_counts": state.baseline_event_counts, "observer_errors": state.global_dropped_reasons})
+                }
+                Err(_) => json!({}),
+            }
+        }
+
         fn clear_request_maps(&self) -> Result<(), String> {
-            let key = [0_u8; 4];
-            let control = [0_u8; 16];
-            self.request_control_map
-                .update(&key, &control, MapFlags::ANY)
-                .map_err(|error| format!("failed to deactivate request filter: {error}"))
+            self.set_gate(0, 0, 0)
         }
 
         fn stats_counter(&self) -> Result<u64, String> {
@@ -739,6 +1254,18 @@ mod ebpf {
                             "worker identity is unavailable",
                         );
                     };
+                    if let Some(endpoint) = message.get("worker_socket") {
+                        let owned = endpoint
+                            .as_str()
+                            .ok_or_else(|| "invalid worker socket".to_owned())
+                            .and_then(|socket_path| owns_worker_socket(root_pid, socket_path));
+                        if !matches!(owned, Ok(true)) {
+                            return super::response_error(
+                                "OBSERVER_REJECTED",
+                                "worker endpoint is not owned by the supervised worker tree",
+                            );
+                        }
+                    }
                     if self
                         .state
                         .lock()
@@ -750,40 +1277,70 @@ mod ebpf {
                             "collector request already active",
                         );
                     }
+                    if let Err(error) = self.close_and_drain() {
+                        self.fail_boundary("boundary_unavailable");
+                        return super::response_error("OBSERVER_UNAVAILABLE", error);
+                    }
+                    if !matches!(self.pending_mutations(0), Ok(0)) {
+                        self.fail_boundary("pending_baseline_mutation");
+                        return super::response_error(
+                            "OBSERVER_UNAVAILABLE",
+                            "idle mutation has not completed",
+                        );
+                    }
                     let lost_events = self.stats_counter().ok();
                     let request_generation = match monotonic_ns() {
                         Ok(value) if value > 0 => value,
                         _ => {
                             return super::response_error(
                                 "OBSERVER_UNAVAILABLE",
-                                "monotonic clock is unavailable",
+                                "clock unavailable",
                             )
                         }
                     };
-                    if let Err(error) = self.set_request_maps(root_pid, request_generation) {
-                        return super::response_error("OBSERVER_UNAVAILABLE", error);
-                    }
+                    let pids = match owned_worker_tasks(root_pid) {
+                        Ok(pids) => pids,
+                        Err(error) => return super::response_error("OBSERVER_UNAVAILABLE", error),
+                    };
                     match self.state.lock() {
-                        Ok(mut state) => match state.begin(
-                            request_id,
-                            request_digest,
-                            root_pid,
-                            worker_start_time,
-                            worker_generation.clone(),
-                            request_generation,
-                            lost_events,
-                        ) {
-                            Ok(()) => {
-                                json!({"ok": true, "worker_pid": root_pid, "worker_start_time": worker_start_time, "worker_generation": worker_generation, "sequence_baseline": 0})
+                        Ok(mut state) => {
+                            if let Err(error) = state.begin(
+                                request_id,
+                                request_digest,
+                                root_pid,
+                                worker_start_time,
+                                worker_generation.clone(),
+                                request_generation,
+                                lost_events,
+                            ) {
+                                return super::response_error("OBSERVER_REJECTED", error);
                             }
-                            Err(error) => {
+                            if let Some(active) = state.active.as_mut() {
+                                active.pids = pids.clone();
+                            }
+                            if let Err(error) =
+                                self.set_request_maps(root_pid, request_generation, &pids)
+                            {
+                                state.active = None;
                                 let _ = self.clear_request_maps();
-                                super::response_error("OBSERVER_REJECTED", error)
+                                return super::response_error("OBSERVER_UNAVAILABLE", error);
                             }
-                        },
+                            let started_ns = match monotonic_ns() {
+                                Ok(timestamp) => timestamp,
+                                Err(error) => {
+                                    state.mark_failure("clock_unavailable");
+                                    return super::response_error("OBSERVER_UNAVAILABLE", error);
+                                }
+                            };
+                            if let Some(active) = state.active.as_mut() {
+                                active.started_ns = started_ns;
+                                active.last_heartbeat_ns = started_ns;
+                            }
+                            json!({"ok": true, "worker_pid": root_pid, "worker_start_time": worker_start_time, "worker_generation": worker_generation, "sequence_baseline": 0})
+                        }
                         Err(_) => super::response_error(
                             "OBSERVER_UNAVAILABLE",
-                            "collector state is poisoned",
+                            "collector state poisoned",
                         ),
                     }
                 }
@@ -842,16 +1399,41 @@ mod ebpf {
                         }
                         _ => {}
                     }
-                    thread::sleep(DRAIN_WINDOW);
+                    let closed_ns = match monotonic_ns() {
+                        Ok(timestamp) => timestamp,
+                        Err(error) => return super::response_error("OBSERVER_UNAVAILABLE", error),
+                    };
+                    if let Ok(mut state) = self.state.lock() {
+                        if let Some(active) = state.active.as_mut() {
+                            active.closed_ns = Some(closed_ns);
+                        }
+                    }
                     if !self.worker_status().0 {
                         if let Ok(mut state) = self.state.lock() {
                             state.mark_failure("worker_exit");
                         }
                     }
-                    if let Err(error) = self.clear_request_maps() {
+                    if let Err(error) = self.close_and_drain() {
+                        self.fail_boundary("boundary_unavailable");
                         return super::response_error("OBSERVER_UNAVAILABLE", error);
                     }
+                    let generation = self.state.lock().ok().and_then(|state| {
+                        state
+                            .active
+                            .as_ref()
+                            .map(|active| active.request_generation)
+                    });
+                    let pending = generation
+                        .ok_or("missing active generation")
+                        .and_then(|value| {
+                            self.pending_mutations(value)
+                                .map_err(|_| "pending syscall lookup failed")
+                        });
+                    if pending.is_err() || pending.as_ref().is_ok_and(|count| *count > 0) {
+                        self.fail_boundary("pending_mutation_at_boundary");
+                    }
                     let lost_events = self.stats_counter().ok();
+                    let generated_events = self.sequence_counter().ok();
                     match self.state.lock() {
                         Ok(mut state) => match state.finalize(
                             request_id,
@@ -861,8 +1443,20 @@ mod ebpf {
                                 .unwrap_or_default()
                                 .to_owned(),
                             lost_events,
+                            generated_events,
                         ) {
-                            Ok(coverage) => json!({"ok": true, "coverage": coverage}),
+                            Ok(mut coverage) => {
+                                coverage["boundary_barrier_version"] = json!("kernel-inflight-v2");
+                                coverage["pending_mutations_at_end"] =
+                                    json!(pending.unwrap_or(u64::MAX));
+                                coverage["boundary_inflight"] = json!(0);
+                                coverage["boundary_drain_complete"] = json!(true);
+                                if let Err(error) = self.clear_request_maps() {
+                                    state.mark_failure("boundary_unavailable");
+                                    return super::response_error("OBSERVER_UNAVAILABLE", error);
+                                }
+                                json!({"ok": true, "coverage": coverage})
+                            }
                             Err(error) => super::response_error("OBSERVER_REJECTED", error),
                         },
                         Err(_) => super::response_error(
@@ -876,7 +1470,14 @@ mod ebpf {
         }
 
         pub fn abort(&self) {
-            let _ = self.clear_request_maps();
+            if let Err(error) = self.close_and_drain() {
+                self.fail_boundary("boundary_unavailable");
+                eprintln!("zro collector abort boundary failed: {error}");
+            }
+            if let Err(error) = self.clear_request_maps() {
+                self.fail_boundary("boundary_unavailable");
+                eprintln!("zro collector abort gate failed: {error}");
+            }
             if let Ok(mut state) = self.state.lock() {
                 state.active = None;
             }
@@ -889,6 +1490,22 @@ mod ebpf {
             if let Some(thread) = self.poll_thread.take() {
                 let _ = thread.join();
             }
+        }
+    }
+
+    fn wait_for_boundary(
+        deadline: Instant,
+        timeout_reason: &str,
+        mut is_complete: impl FnMut() -> Result<bool, String>,
+    ) -> Result<(), String> {
+        loop {
+            if Instant::now() >= deadline {
+                return Err(timeout_reason.to_owned());
+            }
+            if is_complete()? {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -918,6 +1535,43 @@ mod ebpf {
         Ok(output)
     }
 
+    fn event_kind(event: &ObserverEvent) -> Option<&'static str> {
+        if event.phase == 2 {
+            return Some("syscall_return");
+        }
+        Some(match event.kind {
+            1 => "process_fork",
+            2 => "process_exec",
+            3 => "process_exit",
+            10 if event.flags & (0x3 | 0x40 | 0x200) != 0 => "file_open_write_intent",
+            10 => "file_open",
+            11 | 12 if event.value == 2 => "sensitive_log_marker",
+            11 | 12 if event.descriptor_kind == 2 => "ipc_write_attempt",
+            11 | 12 if event.descriptor_kind == 3 => "network_send_attempt",
+            11 | 12 if event.descriptor_kind == 4 => "discard_write_attempt",
+            11 | 12 => "file_write_attempt",
+            13 => "file_rename",
+            14 => "file_unlink",
+            20 => "network_connect",
+            21 => "network_bind",
+            22 => "network_listen",
+            23 => "network_accept",
+            24 if event.descriptor_kind == 2 => "ipc_send_attempt",
+            24 => "network_send_attempt",
+            90 => "unsupported_mutation_syscall",
+            _ => return None,
+        })
+    }
+
+    fn is_retention_risk(event: &ObserverEvent) -> bool {
+        matches!(event.kind, 13 | 14 | 90)
+            || (matches!(event.kind, 11 | 12)
+                && (event.value == 2 || !matches!(event.descriptor_kind, 2 | 4)))
+            || (event.kind == 24 && event.descriptor_kind != 2 && is_external_network(event))
+            || (event.kind == 10 && event.flags & (0x3 | 0x40 | 0x200) != 0)
+            || (event.kind == 20 && is_external_network(event))
+    }
+
     fn is_external_network(event: &ObserverEvent) -> bool {
         match event.address_family {
             2 => {
@@ -937,6 +1591,399 @@ mod ebpf {
                 !(loopback || local)
             }
             _ => true,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn state() -> RuntimeState {
+            let mut state = RuntimeState::new(
+                "test".into(),
+                "kernel".into(),
+                "btf".into(),
+                "digest".into(),
+            );
+            state
+                .begin(
+                    "request".into(),
+                    "request-digest".into(),
+                    17,
+                    1,
+                    "worker".into(),
+                    123,
+                    Some(0),
+                )
+                .unwrap();
+            state.heartbeat("request").unwrap();
+            state
+        }
+
+        fn event(state: &RuntimeState, sequence: u64) -> ObserverEvent {
+            ObserverEvent {
+                sequence,
+                request_generation: 123,
+                monotonic_ns: state.active.as_ref().unwrap().started_ns + 1,
+                value: 0,
+                auxiliary: 0,
+                pid: 17,
+                parent_pid: 0,
+                kind: 2,
+                flags: 0,
+                address_family: 0,
+                remote_ipv4: 0,
+                remote_port: 0,
+                reserved: 0,
+                remote_ipv6: [0; 16],
+                operation_id: 0,
+                syscall_id: 0,
+                syscall_result: 0,
+                origin_generation: 0,
+                phase: 0,
+                descriptor_kind: 0,
+            }
+        }
+
+        fn finish(state: &mut RuntimeState, generated: Option<u64>) -> Value {
+            state
+                .finalize("request".into(), "response".into(), Some(0), generated)
+                .unwrap()
+        }
+
+        #[test]
+        fn worker_socket_ownership_is_checked_against_proc_file_descriptors() {
+            let path = env::temp_dir().join(format!(
+                "zro-owned-socket-{}-{}",
+                std::process::id(),
+                monotonic_ns().unwrap()
+            ));
+            let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+            assert!(owns_worker_socket(std::process::id(), path.to_str().unwrap()).unwrap());
+            assert!(!owns_worker_socket(
+                std::process::id(),
+                &(path.to_string_lossy().to_string() + ".unowned")
+            )
+            .unwrap());
+            drop(listener);
+            fs::remove_file(path).unwrap();
+        }
+
+        #[test]
+        fn boundary_waits_for_completion_and_rejects_timeout_or_read_error() {
+            let mut remaining = 3_u32;
+            wait_for_boundary(Instant::now() + Duration::from_secs(1), "timeout", || {
+                remaining -= 1;
+                Ok(remaining == 0)
+            })
+            .unwrap();
+            assert_eq!(remaining, 0);
+            assert_eq!(
+                wait_for_boundary(Instant::now(), "timeout", || Ok(true)),
+                Err("timeout".into())
+            );
+            assert_eq!(
+                wait_for_boundary(Instant::now() + Duration::from_secs(1), "timeout", || Err(
+                    "map read failed".into()
+                )),
+                Err("map read failed".into())
+            );
+        }
+
+        #[test]
+        fn idle_baseline_preserves_fork_tree_and_detects_replay() {
+            let mut state = state();
+            let mut fork = event(&state, 0);
+            fork.request_generation = 0;
+            fork.kind = 1;
+            fork.parent_pid = 17;
+            fork.value = 18;
+            state.record_event(fork);
+            let mut child = fork;
+            child.sequence = 1;
+            child.kind = 2;
+            child.pid = 18;
+            state.record_event(child);
+            assert!(state.live_pids.contains(&18));
+            assert_eq!(state.baseline_next_sequence, 2);
+            assert!(state.global_dropped_reasons.is_empty());
+            state.record_event(child);
+            assert!(state
+                .global_dropped_reasons
+                .contains("baseline_sequence_replay"));
+        }
+
+        #[test]
+        fn background_write_and_boundary_write_invalidate_current_and_next_request() {
+            for boundary in [false, true] {
+                let mut state = state();
+                let mut frame = event(&state, 0);
+                frame.request_generation = 0;
+                frame.kind = 11;
+                frame.phase = 1;
+                frame.syscall_id = 1;
+                frame.operation_id = 1;
+                frame.descriptor_kind = 1;
+                frame.reserved = u16::from(boundary);
+                state.record_event(frame);
+                let reason = if boundary {
+                    "boundary_activity"
+                } else {
+                    "background_activity"
+                };
+                assert!(state
+                    .active
+                    .as_ref()
+                    .unwrap()
+                    .dropped_reasons
+                    .contains(reason));
+                finish(&mut state, Some(0));
+                assert!(state
+                    .begin(
+                        "next".into(),
+                        "digest".into(),
+                        17,
+                        1,
+                        "worker".into(),
+                        124,
+                        Some(0)
+                    )
+                    .is_err());
+            }
+        }
+
+        #[test]
+        fn baseline_gap_loss_unowned_pid_and_buffer_limit_fail_closed() {
+            let mut state = state();
+            let mut frame = event(&state, 1);
+            frame.request_generation = 0;
+            state.record_event(frame);
+            state.check_baseline(2, 1);
+            assert!(state
+                .global_dropped_reasons
+                .contains("baseline_sequence_gap"));
+            assert!(state.global_dropped_reasons.contains("kernel_event_loss"));
+            let mut state = super::tests::state();
+            let mut frame = event(&state, 0);
+            frame.request_generation = 0;
+            frame.pid = 99;
+            state.record_event(frame);
+            assert!(state
+                .global_dropped_reasons
+                .contains("baseline_unowned_process"));
+            let mut state = super::tests::state();
+            let mut frame = event(&state, 1);
+            frame.request_generation = 0;
+            for sequence in 1..=EVENT_CAPACITY + 1 {
+                frame.sequence = sequence;
+                state.record_event(frame);
+            }
+            assert_eq!(state.baseline_pending.len(), EVENT_CAPACITY as usize);
+            assert!(state
+                .global_dropped_reasons
+                .contains("baseline_buffer_overflow"));
+        }
+
+        fn syscall_event(
+            state: &RuntimeState,
+            sequence: u64,
+            phase: u32,
+            result: i64,
+            descriptor_kind: u32,
+        ) -> ObserverEvent {
+            let mut frame = event(state, sequence);
+            frame.kind = 11;
+            frame.phase = phase;
+            frame.syscall_result = result;
+            frame.operation_id = 1;
+            frame.syscall_id = 1;
+            frame.origin_generation = 123;
+            frame.descriptor_kind = descriptor_kind;
+            frame.value = 9;
+            frame.auxiliary = 10;
+            frame
+        }
+
+        #[test]
+        fn successful_return_counts_actual_partial_write_not_requested_bytes() {
+            let mut state = state();
+            state.record_event(syscall_event(&state, 0, 1, 0, 1));
+            state.record_event(syscall_event(&state, 1, 2, 5, 1));
+            let coverage = finish(&mut state, Some(2));
+            assert_eq!(coverage["event_counts"]["successful_write_bytes"], 5);
+            assert_eq!(coverage["event_counts"]["file_write_attempt"], 1);
+            assert_eq!(coverage["event_counts"]["completed_syscalls"], 1);
+            assert_eq!(coverage["dropped_reasons"], json!([]));
+        }
+
+        #[test]
+        fn failed_write_does_not_count_successful_bytes() {
+            let mut state = state();
+            state.record_event(syscall_event(&state, 0, 1, 0, 1));
+            state.record_event(syscall_event(&state, 1, 2, -9, 1));
+            let coverage = finish(&mut state, Some(2));
+            assert_eq!(coverage["event_counts"]["syscall_failures"], 1);
+            assert!(coverage["event_counts"]
+                .get("successful_write_bytes")
+                .is_none());
+        }
+
+        #[test]
+        fn unix_ipc_write_is_not_classified_as_disk_retention() {
+            let mut state = state();
+            state.record_event(syscall_event(&state, 0, 1, 0, 2));
+            state.record_event(syscall_event(&state, 1, 2, 8, 2));
+            let coverage = finish(&mut state, Some(2));
+            assert_eq!(coverage["event_counts"]["successful_ipc_write_bytes"], 8);
+            assert!(coverage["event_counts"].get("file_write_attempt").is_none());
+        }
+
+        #[test]
+        fn mismatched_return_and_cross_boundary_write_fail_closed() {
+            let mut state = state();
+            state.record_event(syscall_event(&state, 0, 1, 0, 1));
+            let mut returned = syscall_event(&state, 1, 2, 5, 1);
+            returned.syscall_id = 18;
+            state.record_event(returned);
+            assert!(state
+                .global_dropped_reasons
+                .contains("syscall_return_mismatch"));
+            let mut state = super::tests::state();
+            state.record_event(syscall_event(&state, 0, 1, 0, 1));
+            let mut returned = syscall_event(&state, 0, 2, 5, 1);
+            returned.request_generation = 0;
+            state.record_event(returned);
+            assert!(state
+                .global_dropped_reasons
+                .contains("cross_boundary_syscall"));
+        }
+
+        #[test]
+        fn event_abi_is_fixed() {
+            assert_eq!(std::mem::size_of::<ObserverEvent>(), 128);
+        }
+
+        #[test]
+        fn kernel_sequences_are_reordered_without_false_gaps() {
+            let mut state = state();
+            for sequence in [2, 0, 1] {
+                state.record_event(event(&state, sequence));
+            }
+            let coverage = finish(&mut state, Some(3));
+            assert_eq!(coverage["dropped_reasons"], json!([]));
+            assert_eq!(coverage["event_counts"]["process_exec"], 3);
+            assert_eq!(coverage["sequence_end"], 3);
+        }
+
+        #[test]
+        fn replay_is_rejected() {
+            let mut state = state();
+            state.record_event(event(&state, 0));
+            state.record_event(event(&state, 0));
+            assert!(finish(&mut state, Some(1))["dropped_reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("sequence_replay")));
+        }
+
+        #[test]
+        fn missing_last_event_is_detected_by_kernel_watermark() {
+            let mut state = state();
+            state.record_event(event(&state, 0));
+            let coverage = finish(&mut state, Some(2));
+            assert_eq!(coverage["sequence_gap_count"], 1);
+            assert!(coverage["dropped_reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("sequence_gap")));
+        }
+
+        #[test]
+        fn generation_and_pid_mismatches_fail_closed() {
+            for generation_mismatch in [true, false] {
+                let mut state = state();
+                let mut frame = event(&state, 0);
+                if generation_mismatch {
+                    frame.request_generation = 124;
+                } else {
+                    frame.pid = 18;
+                }
+                state.record_event(frame);
+                let reasons = finish(&mut state, Some(1))["dropped_reasons"]
+                    .as_array()
+                    .unwrap()
+                    .clone();
+                let expected = if generation_mismatch {
+                    "request_generation_mismatch"
+                } else {
+                    "unowned_process"
+                };
+                assert!(reasons.contains(&json!(expected)));
+            }
+        }
+
+        #[test]
+        fn fork_event_adds_child_and_thread_exit_preserves_parent() {
+            let mut state = state();
+            let mut fork = event(&state, 0);
+            fork.kind = 1;
+            fork.value = 18;
+            fork.parent_pid = 17;
+            state.record_event(fork);
+            let mut exit = event(&state, 1);
+            exit.pid = 18;
+            exit.kind = 3;
+            state.record_event(exit);
+            state.record_event(event(&state, 2));
+            let coverage = finish(&mut state, Some(3));
+            assert_eq!(coverage["dropped_reasons"], json!([]));
+            assert_eq!(coverage["tracee_pid_set"], json!([17, 18]));
+        }
+
+        #[test]
+        fn reorder_queue_is_bounded_and_overflow_rejected() {
+            let mut state = state();
+            for sequence in 1..=EVENT_CAPACITY + 1 {
+                state.record_event(event(&state, sequence));
+            }
+            assert_eq!(
+                state.active.as_ref().unwrap().pending_events.len(),
+                EVENT_CAPACITY as usize
+            );
+            assert!(
+                finish(&mut state, Some(EVENT_CAPACITY + 2))["overflow_count"]
+                    .as_u64()
+                    .unwrap()
+                    > 0
+            );
+        }
+
+        #[test]
+        fn unavailable_counters_and_heartbeat_timeout_fail_closed() {
+            let mut state = state();
+            state.active.as_mut().unwrap().last_heartbeat_ns = 0;
+            let coverage = finish(&mut state, None);
+            let reasons = coverage["dropped_reasons"].as_array().unwrap();
+            assert!(reasons.contains(&json!("heartbeat_timeout")));
+            assert!(reasons.contains(&json!("sequence_counter_unavailable")));
+        }
+
+        #[test]
+        fn renewed_heartbeat_does_not_erase_previous_timeout() {
+            let mut state = state();
+            let initial = state.active.as_ref().unwrap().last_heartbeat_ns;
+            state
+                .record_heartbeat("request", initial + HEARTBEAT_TIMEOUT_NS + 1)
+                .unwrap();
+            state
+                .record_heartbeat("request", initial + HEARTBEAT_TIMEOUT_NS + 2)
+                .unwrap();
+            assert!(state
+                .active
+                .as_ref()
+                .unwrap()
+                .dropped_reasons
+                .contains("heartbeat_timeout"));
         }
     }
 
@@ -992,10 +2039,14 @@ impl CollectorRuntime {
                 CollectorRuntime::Ready(runtime) => {
                     let (worker_ready, worker_pid, worker_start_time, worker_generation) =
                         runtime.worker_status();
+                    if let Some(identity) = runtime.identity().as_object() {
+                        object.extend(identity.clone());
+                    }
                     object.insert("loader_ready".to_owned(), Value::Bool(true));
                     object.insert("worker_ready".to_owned(), Value::Bool(worker_ready));
-                    object.insert("production_usable".to_owned(), Value::Bool(worker_ready));
-                    object.insert("available".to_owned(), Value::Bool(worker_ready));
+                    let usable = worker_ready && runtime.observer_ready();
+                    object.insert("production_usable".to_owned(), Value::Bool(usable));
+                    object.insert("available".to_owned(), Value::Bool(usable));
                     if let Some(pid) = worker_pid {
                         object.insert("worker_pid".to_owned(), Value::from(pid));
                     }
@@ -1008,10 +2059,10 @@ impl CollectorRuntime {
                     object.insert(
                         "reason".to_owned(),
                         Value::String(
-                            if worker_ready {
+                            if usable {
                                 "eBPF programs attached, ring buffer consumer and supervised worker are ready".to_owned()
                             } else {
-                                "eBPF programs attached but supervised worker is unavailable".to_owned()
+                                "eBPF programs attached but worker or observer integrity is unavailable".to_owned()
                             },
                         ),
                     );
