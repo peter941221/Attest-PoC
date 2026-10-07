@@ -2,6 +2,8 @@
 #include <bpf/bpf_helpers.h>
 
 struct observer_event {
+    __u64 sequence;
+    __u64 request_generation;
     __u64 monotonic_ns;
     __u64 value;
     __u64 auxiliary;
@@ -14,6 +16,12 @@ struct observer_event {
     __u16 remote_port;
     __u16 reserved;
     __u8 remote_ipv6[16];
+};
+
+struct request_state {
+    __u32 active;
+    __u32 root_pid;
+    __u64 generation;
 };
 
 enum observer_event_kind {
@@ -43,6 +51,27 @@ struct {
     __type(value, __u64);
 } stats SEC(".maps");
 
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, struct request_state);
+} request_control SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, __u64);
+} event_sequence SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 1024);
+    __type(key, __u32);
+    __type(value, __u64);
+} owned_pids SEC(".maps");
+
 static __always_inline void increment_lost_events(void) {
     __u32 key = 0;
     __u64 *counter = bpf_map_lookup_elem(&stats, &key);
@@ -50,18 +79,47 @@ static __always_inline void increment_lost_events(void) {
         __sync_fetch_and_add(counter, 1);
 }
 
+static __always_inline struct request_state *active_request(void) {
+    __u32 key = 0;
+    struct request_state *state = bpf_map_lookup_elem(&request_control, &key);
+    if (!state || state->active == 0)
+        return 0;
+    return state;
+}
+
+static __always_inline int owned_pid(__u32 pid) {
+    struct request_state *state = active_request();
+    __u64 *generation = bpf_map_lookup_elem(&owned_pids, &pid);
+    return state && generation != 0 && *generation == state->generation;
+}
+
+static __always_inline __u64 next_sequence(void) {
+    __u32 key = 0;
+    __u64 *counter = bpf_map_lookup_elem(&event_sequence, &key);
+    if (!counter)
+        return 0;
+    return __sync_fetch_and_add(counter, 1);
+}
+
 static __always_inline int emit_event(__u32 kind, __u64 value, __u64 auxiliary, __u32 parent_pid, __u32 flags) {
     struct observer_event *event;
     __u64 pid_tgid = bpf_get_current_pid_tgid();
+    __u32 pid = pid_tgid >> 32;
+    struct request_state *state = active_request();
+    if (!state || !owned_pid(pid))
+        return 0;
+    __u64 sequence = next_sequence();
     event = bpf_ringbuf_reserve(&events, sizeof(*event), 0);
     if (!event) {
         increment_lost_events();
         return 0;
     }
+    event->sequence = sequence;
+    event->request_generation = state->generation;
     event->monotonic_ns = bpf_ktime_get_ns();
     event->value = value;
     event->auxiliary = auxiliary;
-    event->pid = pid_tgid >> 32;
+    event->pid = pid;
     event->parent_pid = parent_pid;
     event->kind = kind;
     event->flags = flags;
@@ -77,6 +135,11 @@ static __always_inline int emit_event(__u32 kind, __u64 value, __u64 auxiliary, 
 static __always_inline int emit_network_event(__u32 kind, const void *address, __u64 address_length) {
     struct observer_event *event;
     __u64 pid_tgid = bpf_get_current_pid_tgid();
+    __u32 pid = pid_tgid >> 32;
+    struct request_state *state = active_request();
+    if (!state || !owned_pid(pid))
+        return 0;
+    __u64 sequence = next_sequence();
     __u16 family = 0;
     const char *address_bytes = address;
 
@@ -85,10 +148,12 @@ static __always_inline int emit_network_event(__u32 kind, const void *address, _
         increment_lost_events();
         return 0;
     }
+    event->sequence = sequence;
+    event->request_generation = state->generation;
     event->monotonic_ns = bpf_ktime_get_ns();
     event->value = 0;
     event->auxiliary = address_length;
-    event->pid = pid_tgid >> 32;
+    event->pid = pid;
     event->parent_pid = 0;
     event->kind = kind;
     event->flags = 0;
@@ -116,7 +181,14 @@ static __always_inline int emit_network_event(__u32 kind, const void *address, _
 
 SEC("tracepoint/sched/sched_process_fork")
 int observe_fork(struct trace_event_raw_sched_process_fork *context) {
-    return emit_event(EVENT_PROCESS_FORK, context->child_pid, 0, context->parent_pid, 0);
+    __u64 generation = 0;
+    struct request_state *state = active_request();
+    int result = emit_event(EVENT_PROCESS_FORK, context->child_pid, 0, context->parent_pid, 0);
+    if (state && owned_pid(context->parent_pid)) {
+        generation = state->generation;
+        bpf_map_update_elem(&owned_pids, &context->child_pid, &generation, BPF_ANY);
+    }
+    return result;
 }
 
 SEC("tracepoint/sched/sched_process_exec")
@@ -126,7 +198,11 @@ int observe_exec(struct trace_event_raw_sched_process_exec *context) {
 
 SEC("tracepoint/sched/sched_process_exit")
 int observe_exit(struct trace_event_raw_sched_process_template *context) {
-    return emit_event(EVENT_PROCESS_EXIT, 0, 0, 0, 0);
+    __u64 pid_tgid = bpf_get_current_pid_tgid();
+    __u32 pid = pid_tgid >> 32;
+    int result = emit_event(EVENT_PROCESS_EXIT, 0, 0, 0, 0);
+    bpf_map_delete_elem(&owned_pids, &pid);
+    return result;
 }
 
 SEC("tracepoint/syscalls/sys_enter_connect")

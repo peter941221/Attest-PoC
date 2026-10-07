@@ -6,12 +6,15 @@ After=network.target
 Type=simple
 User=zro-collector
 Group=zro-collector
+SupplementaryGroups=zro-gateway
 ExecStart=/opt/zro-attest/bin/zro-observer-collector --socket /run/zro-attest/collector.sock
+EnvironmentFile=-/etc/zro-attest/collector.env
 Environment=ZRO_BPF_OBJECT=/opt/zro-attest/share/zro_observer.bpf.o
+Environment=ZRO_SOCKET_MODE=0660
 Restart=on-failure
 RuntimeDirectory=zro-attest
-RuntimeDirectoryMode=0750
-UMask=0077
+RuntimeDirectoryMode=0770
+UMask=0007
 LimitMEMLOCK=64M
 NoNewPrivileges=true
 PrivateTmp=true

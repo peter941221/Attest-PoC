@@ -4,7 +4,7 @@ This repository implements a controlled Zro verifiable zero-retention prototype.
 
 For the approved 2026-10-06 roadmap, evidence, implementation status, and remaining boundaries, see `002-PoC-Hardening.md`. The recommended complete observer design is in `006-Complete-Observer-Plan.md`; the implemented controlled-production boundary is in `007-Controlled-Production-Implementation.md`.
 
-Service and proxy default to strict mode. Strict service startup requires real manifests, SP1, SGLang, and an independently configured audit provider. No complete Linux request observer is shipped yet, so the default service intentionally refuses startup rather than substituting zero-valued counters. Mock v0.3.0 requires `ZRO_MODE=diagnostic`; the proxy labels it `diagnostic`, never `verified`.
+Service and proxy default to strict mode. Strict service startup requires real manifests, SP1, SGLang, and an independently configured audit provider. No production-accepted Linux request observer is shipped yet, so the default service intentionally refuses startup rather than substituting zero-valued counters. Mock v0.3.0 requires `ZRO_MODE=diagnostic`; the proxy labels it `diagnostic`, never `verified`.
 
 New checks:
 
@@ -47,6 +47,16 @@ ZRO_COLLECTOR_SOCKET -> UnixCollectorProvider -> CoverageEnvelope v2
 Build the Linux-side observer on the controlled Ubuntu host with `bash observer_collector/build.sh`. The script requires BTF, a runnable `bpftool`, `clang`, libbpf/libelf development files, and the configured Rust toolchain. The current WSL2 environment now builds the CO-RE object and Rust loader, but the real attach returns `EPERM`; WSL2 must not be used as production eBPF evidence.
 
 Create and verify a signed offline release manifest with `scripts/gen_release_manifest.py` and `scripts/verify_release_manifest.py`. Include the collector, SP1 guest/host, offline verifier, dependency lockfiles, reproducible build instructions, coverage declaration, and known limitations.
+
+The production release format is `release-manifest-v2`. It keeps the legacy `files` map for compatibility and additionally records required artifact roles, build toolchain metadata, lockfiles, observer version, and the BPF object digest.
+
+Run the real observer matrix only on a dedicated Linux host:
+
+```text
+python scripts/run_linux_observer_matrix.py --report observer-matrix.json
+```
+
+`scripts/run_acceptance.py` is the PoC gate. Real kernel acceptance is reported separately as `PRODUCTION_ACCEPTANCE: PASS`; WSL2 compilation or an attach failure is not production evidence.
 ## Phase 1 HTTP Concepts
 
 The following examples describe legacy diagnostics. Set `ZRO_MODE=diagnostic` explicitly; they do not establish v0.4 strict observation guarantees.

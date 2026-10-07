@@ -36,7 +36,7 @@ class TestObserver:
                 "persistent_disk_writes": self.disk_writes, "network_egress_total": 1,
                 "network_egress_allowed": 1, "network_egress_violations": 0,
                 "request_body_logged": False, "response_body_logged": False,
-            }, CoverageEnvelope("observer-envelope-v2", "request-id", (100,), 1.0, 2.0, 0, 1, (), ("linux-request-v1",), "ebpf-co-re", 1, 0, "test", "test", "test", request_digest, response_commitment(body), (("request_start", 1),), "sha256:" + "0" * 64))
+            }, CoverageEnvelope("observer-envelope-v2", "request-id", (100,), 1.0, 2.0, 0, 1, (), ("linux-request-v1",), "ebpf-co-re", 1, 0, "test", "test", "test", request_digest, response_commitment(body), (("request_start", 1),), "sha256:" + "0" * 64, 0, 0, 100, 0, "test-worker-v1"))
         finally:
             self.active -= 1
 

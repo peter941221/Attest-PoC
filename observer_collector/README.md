@@ -60,7 +60,7 @@ At startup the loader:
 The RPC request lifecycle is deliberately serial:
 
 ```text
-begin(request_id, request_digest, root_pid)
+begin(request_id, request_digest, scope)
         |
         v
 periodic heartbeat while inference runs
@@ -75,7 +75,11 @@ drain delayed ring-buffer events
 CoverageEnvelope v2 or OBSERVATION_UNKNOWN
 ```
 
-The first production scope is one worker, one tenant, one non-streaming request at a time. The collector checks Linux `SO_PEERCRED` (kernel-provided Unix-socket peer credentials) so the declared `root_pid` must equal the actual RPC client process. A fork event adds the child PID only when its parent is already owned. An event from an unowned process creates an integrity failure rather than being ignored.
+The first production scope is one worker, one tenant, one non-streaming request at a time. The collector checks Linux `SO_PEERCRED` (kernel-provided Unix-socket peer credentials) to authorize the Gateway UID, while the worker PID is selected and supervised by the collector itself. A fork event adds the child PID only when its parent is already owned. An event from an unowned process creates an integrity failure rather than being ignored.
+
+The production RPC no longer accepts a caller-supplied `root_pid`. The collector starts the supervised worker from `ZRO_WORKER_COMMAND` (a JSON argv array), records the worker PID and `/proc` start time, and owns the request PID tree. The Gateway is authorized independently through the Unix peer UID (`ZRO_GATEWAY_UID`) and socket mode. A missing or exited supervised worker makes strict observation unavailable.
+
+Each filtered kernel event carries a kernel-side sequence and request generation. The collector resets the bounded request sequence at `begin`, rejects gaps and replays, and reports `sequence_gap_count` and `dropped_events` in `CoverageEnvelope v2`. User-space event counts are not treated as proof of kernel delivery.
 
 ## Metadata boundary
 

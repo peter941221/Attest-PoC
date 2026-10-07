@@ -136,7 +136,7 @@ class ObservationTests(unittest.TestCase):
             True,
             0,
             COUNTERS,
-            CoverageEnvelope("observer-envelope-v2", "request-id", (100,), 1.0, 2.0, 0, 3, (), ("linux-request-v1",), "ebpf-co-re", 1, 0, "test", "test", "test", "request", response_commitment(BODY), (("request_start", 1),), "sha256:" + "0" * 64),
+            CoverageEnvelope("observer-envelope-v2", "request-id", (100,), 1.0, 2.0, 0, 3, (), ("linux-request-v1",), "ebpf-co-re", 1, 0, "test", "test", "test", "request", response_commitment(BODY), (("request_start", 1),), "sha256:" + "0" * 64, 0, 0, 100, 0, "test-worker-v1"),
         )
 
     def test_complete_bound_observation_is_accepted(self):
@@ -223,7 +223,15 @@ class ObservationTests(unittest.TestCase):
     def test_coverage_envelope_serializes_without_private_body(self):
         value = self.observation.coverage.as_dict()
         self.assertEqual(value["tracee_pid_set"], [100])
+        self.assertEqual(value["worker_pid"], 100)
+        self.assertEqual(value["worker_generation"], "test-worker-v1")
         self.assertNotIn("body", value)
+
+    def test_sequence_loss_and_worker_identity_block_strict_completion(self):
+        with self.assertRaisesRegex(ObservationError, "sequence gap"):
+            replace(self.observation, coverage=replace(self.observation.coverage, sequence_gap_count=1)).require_complete("request", expected_collector_digest=self.collector_digest)
+        with self.assertRaisesRegex(ObservationError, "worker identity"):
+            replace(self.observation, coverage=replace(self.observation.coverage, worker_pid=0)).require_complete("request", expected_collector_digest=self.collector_digest)
 
     def test_event_source_status_is_explicit(self):
         status = EventSourceStatus("linux-audit", False, False, "not installed")
@@ -275,6 +283,13 @@ class ObservationTests(unittest.TestCase):
         result = backend.handle({"operation": "end", "response_digest": response_commitment(BODY), "monotonic_time": 1.3})
         self.assertEqual(result["coverage"]["observer_version"], "observer-envelope-v2")
         self.assertEqual(result["coverage"]["response_digest"], response_commitment(BODY))
+
+    def test_collector_rpc_begin_can_use_collector_owned_worker_identity(self):
+        backend = CollectorRpcBackend()
+        response = backend.handle({"operation": "begin", "request_id": "request", "request_digest": "request"})
+        self.assertTrue(response["ok"])
+        self.assertGreater(response["worker_pid"], 0)
+        self.assertEqual(response["worker_generation"], "synthetic-worker-v1")
 
     def test_collector_rpc_rejects_oversized_frames_and_can_abort(self):
         with self.assertRaisesRegex(CollectorRpcError, "capacity"):
@@ -341,6 +356,9 @@ class ObservationTests(unittest.TestCase):
             artifact = Path(directory) / "collector"
             artifact.write_bytes(b"collector")
             manifest = build_release_manifest(source_revision="abc", files={"collector": artifact}, coverage_scope="linux-request-v1")
+            self.assertEqual(manifest["manifest_version"], "release-manifest-v2")
+            self.assertEqual(manifest["required_artifacts"], ["collector"])
+            self.assertEqual(manifest["artifact_roles"], {"collector": "unspecified"})
             key = Ed25519PrivateKey.generate()
             private = key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
             public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)

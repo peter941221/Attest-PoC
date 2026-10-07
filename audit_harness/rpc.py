@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import struct
 from dataclasses import dataclass
 from typing import Any
@@ -45,6 +46,8 @@ async def write_frame(writer: asyncio.StreamWriter, value: dict[str, Any]) -> No
 @dataclass
 class CollectorRpcBackend:
     collector: RequestCollector | None = None
+    worker_pid: int | None = None
+    worker_generation: str = "synthetic-worker-v1"
 
     def abort(self) -> None:
         self.collector = None
@@ -54,9 +57,15 @@ class CollectorRpcBackend:
         if operation == "begin":
             if self.collector is not None:
                 raise CollectorRpcError("collector request already active")
-            self.collector = RequestCollector(message["request_id"], message["root_pid"], event_source="ebpf-co-re", observer_version="observer-envelope-v2", request_digest=message["request_digest"], collector_version=message.get("collector_version", "unknown"), kernel_release=message.get("kernel_release", "unknown"), btf_fingerprint=message.get("btf_fingerprint", ""), collector_binary_digest=message.get("collector_binary_digest", ""))
+            root_pid = message.get("root_pid")
+            if root_pid is None:
+                root_pid = self.worker_pid or os.getpid()
+            self.worker_pid = int(root_pid)
+            self.collector = RequestCollector(message["request_id"], self.worker_pid, event_source="ebpf-co-re", observer_version="observer-envelope-v2", request_digest=message["request_digest"], collector_version=message.get("collector_version", "unknown"), kernel_release=message.get("kernel_release", "unknown"), btf_fingerprint=message.get("btf_fingerprint", ""), collector_binary_digest=message.get("collector_binary_digest", ""), worker_generation=self.worker_generation)
             self.collector.start(message.get("monotonic_time"))
-            return {"ok": True}
+            if "root_pid" in message:
+                return {"ok": True}
+            return {"ok": True, "worker_pid": self.worker_pid, "worker_generation": self.worker_generation, "sequence_baseline": 0}
         if self.collector is None:
             raise CollectorRpcError("collector request is not active")
         if operation == "heartbeat":

@@ -17,6 +17,13 @@ def parse_artifact(value: str) -> tuple[str, Path]:
     return name, Path(path)
 
 
+def parse_assignment(value: str) -> tuple[str, str]:
+    name, separator, assigned = value.partition("=")
+    if not separator or not name or not assigned:
+        raise argparse.ArgumentTypeError("value must use NAME=VALUE")
+    return name, assigned
+
+
 def read_key(path: Path) -> bytes:
     raw = path.read_bytes()
     if len(raw) == 32:
@@ -40,7 +47,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Build and optionally sign an offline Zro release manifest")
     parser.add_argument("--source-revision", required=True)
     parser.add_argument("--coverage-scope", default="linux-request-v1")
+    parser.add_argument("--manifest-version", default="release-manifest-v2", choices=("release-manifest-v1", "release-manifest-v2"))
+    parser.add_argument("--release-id", default="")
+    parser.add_argument("--source-tree-digest", default="")
     parser.add_argument("--file", dest="artifacts", action="append", type=parse_artifact, required=True, metavar="NAME=PATH")
+    parser.add_argument("--artifact-role", action="append", type=parse_assignment, default=[], metavar="NAME=ROLE")
+    parser.add_argument("--toolchain", action="append", type=parse_assignment, default=[], metavar="NAME=VERSION")
+    parser.add_argument("--dependency-lockfile", action="append", default=[])
+    parser.add_argument("--public-key-fingerprint", default="")
     parser.add_argument("--build-instruction", action="append", default=[])
     parser.add_argument("--limitation", action="append", default=[])
     parser.add_argument("--output", type=Path, required=True)
@@ -50,7 +64,16 @@ def main() -> None:
     if bool(args.private_key_file) != bool(args.signature_output):
         parser.error("--private-key-file and --signature-output must be supplied together")
     files = dict(args.artifacts)
-    manifest = build_release_manifest(source_revision=args.source_revision, files=files, coverage_scope=args.coverage_scope, build_instructions=args.build_instruction, known_limitations=args.limitation)
+    roles = dict(args.artifact_role)
+    if args.manifest_version == "release-manifest-v2":
+        required_roles = {"collector", "bpf-co-re", "offline-verifier"}
+        if not required_roles.issubset(set(roles.values())):
+            parser.error("release-manifest-v2 requires collector, bpf-co-re, and offline-verifier artifact roles")
+        if not args.source_tree_digest:
+            parser.error("release-manifest-v2 requires --source-tree-digest")
+        if not args.public_key_fingerprint:
+            parser.error("release-manifest-v2 requires --public-key-fingerprint")
+    manifest = build_release_manifest(source_revision=args.source_revision, files=files, coverage_scope=args.coverage_scope, build_instructions=args.build_instruction, known_limitations=args.limitation, manifest_version=args.manifest_version, release_id=args.release_id, source_tree_digest=args.source_tree_digest, build_toolchain=dict(args.toolchain), dependency_lockfiles=args.dependency_lockfile, artifact_roles=roles, public_key_fingerprint=args.public_key_fingerprint)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(canonical_manifest(manifest))
     if args.private_key_file:

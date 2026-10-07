@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
 import uuid
 from typing import Any, Awaitable, Callable
 
@@ -34,12 +33,12 @@ class UnixCollectorProvider:
             raise ObservationError("Collector RPC rejected request")
         return response
 
-    async def _heartbeat_loop(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, errors: list[BaseException]) -> None:
+    async def _heartbeat_loop(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, request_id: str, errors: list[BaseException]) -> None:
         interval = max(0.25, min(1.0, self.timeout_seconds / 2))
         try:
             while True:
                 await asyncio.sleep(interval)
-                await self._request(reader, writer, {"operation": "heartbeat"})
+                await self._request(reader, writer, {"operation": "heartbeat", "request_id": request_id})
         except asyncio.CancelledError:
             raise
         except BaseException as error:
@@ -63,6 +62,9 @@ class UnixCollectorProvider:
             "network_egress_violations": external,
             "request_body_logged": bool(counts.get("request_body_logged", 0)),
             "response_body_logged": bool(counts.get("response_body_logged", 0)),
+            "ring_buffer_overflow": coverage.overflow_count,
+            "sequence_gap_count": coverage.sequence_gap_count,
+            "dropped_events": coverage.dropped_events,
         }
 
     async def observe(self, completion: Callable[[], Awaitable[dict[str, Any]]], request_digest: str) -> ObservedCompletion:
@@ -70,10 +72,10 @@ class UnixCollectorProvider:
         heartbeat_task: asyncio.Task[None] | None = None
         try:
             request_id = uuid.uuid4().hex
-            await self._request(reader, writer, {"operation": "begin", "request_id": request_id, "request_digest": request_digest, "root_pid": os.getpid()})
-            await self._request(reader, writer, {"operation": "heartbeat"})
+            await self._request(reader, writer, {"operation": "begin", "request_id": request_id, "request_digest": request_digest, "scope": "linux-request-v1"})
+            await self._request(reader, writer, {"operation": "heartbeat", "request_id": request_id})
             heartbeat_errors: list[BaseException] = []
-            heartbeat_task = asyncio.create_task(self._heartbeat_loop(reader, writer, heartbeat_errors))
+            heartbeat_task = asyncio.create_task(self._heartbeat_loop(reader, writer, request_id, heartbeat_errors))
             body = await completion()
             heartbeat_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -81,9 +83,10 @@ class UnixCollectorProvider:
             if heartbeat_errors:
                 raise ObservationError("Collector heartbeat failed") from heartbeat_errors[0]
             response_digest = response_commitment(body)
-            result = await self._request(reader, writer, {"operation": "end", "response_digest": response_digest})
+            result = await self._request(reader, writer, {"operation": "end", "request_id": request_id, "response_digest": response_digest})
             coverage = CoverageEnvelope.from_dict(result["coverage"])
-            return ObservedCompletion(body, request_digest, response_digest, "linux-request-v1", not coverage.dropped_reasons, 0, self._counters(coverage), coverage)
+            complete = not coverage.dropped_reasons and coverage.dropped_events == 0 and coverage.sequence_gap_count == 0 and coverage.overflow_count == 0
+            return ObservedCompletion(body, request_digest, response_digest, "linux-request-v1", complete, coverage.dropped_events, self._counters(coverage), coverage)
         finally:
             if heartbeat_task is not None and not heartbeat_task.done():
                 heartbeat_task.cancel()

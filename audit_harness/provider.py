@@ -33,6 +33,11 @@ class CoverageEnvelope:
     response_digest: str = ""
     event_counts: tuple[tuple[str, int], ...] = ()
     collector_binary_digest: str = ""
+    dropped_events: int = 0
+    sequence_gap_count: int = 0
+    worker_pid: int = 0
+    worker_start_time: int = 0
+    worker_generation: str = ""
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -55,6 +60,11 @@ class CoverageEnvelope:
             "response_digest": self.response_digest,
             "event_counts": {key: value for key, value in self.event_counts},
             "collector_binary_digest": self.collector_binary_digest,
+            "dropped_events": self.dropped_events,
+            "sequence_gap_count": self.sequence_gap_count,
+            "worker_pid": self.worker_pid,
+            "worker_start_time": self.worker_start_time,
+            "worker_generation": self.worker_generation,
         }
 
     @classmethod
@@ -86,6 +96,11 @@ class CoverageEnvelope:
             response_digest=value.get("response_digest", ""),
             event_counts=tuple(sorted(event_counts.items())),
             collector_binary_digest=value.get("collector_binary_digest", ""),
+            dropped_events=value.get("dropped_events", 0),
+            sequence_gap_count=value.get("sequence_gap_count", 0),
+            worker_pid=value.get("worker_pid", 0),
+            worker_start_time=value.get("worker_start_time", 0),
+            worker_generation=value.get("worker_generation", ""),
         )
 
 
@@ -116,6 +131,10 @@ class ObservedCompletion:
             raise ObservationError("Invalid observation time boundary")
         if type(coverage.sequence_start) is not int or type(coverage.sequence_end) is not int or coverage.sequence_start < 0 or coverage.sequence_end < coverage.sequence_start:
             raise ObservationError("Invalid observation event sequence")
+        if type(coverage.dropped_events) is not int or coverage.dropped_events != 0:
+            raise ObservationError("Observation event loss detected")
+        if type(coverage.sequence_gap_count) is not int or coverage.sequence_gap_count != 0:
+            raise ObservationError("Observation event sequence gap detected")
         if coverage.dropped_reasons or coverage.coverage_scope != ("linux-request-v1",):
             raise ObservationError("Observation coverage scope is incomplete")
         if not coverage.event_source or coverage.event_source == "unspecified":
@@ -127,6 +146,8 @@ class ObservedCompletion:
         if coverage.observer_version == "observer-envelope-v2":
             if coverage.event_source != "ebpf-co-re" or not coverage.collector_version or not coverage.kernel_release or not coverage.btf_fingerprint:
                 raise ObservationError("Incomplete production observer identity")
+            if type(coverage.worker_pid) is not int or coverage.worker_pid <= 0 or not coverage.worker_generation:
+                raise ObservationError("Incomplete worker identity")
             if coverage.request_digest != expected_request or coverage.response_digest != response_commitment(self.body):
                 raise ObservationError("Coverage envelope binding mismatch")
             if not coverage.collector_binary_digest.startswith("sha256:"):

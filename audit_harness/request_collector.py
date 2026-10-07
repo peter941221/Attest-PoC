@@ -19,7 +19,7 @@ class CollectorEvent:
 class RequestCollector:
     """Bounded request-scoped event collector independent of the event source."""
 
-    def __init__(self, request_id: str, root_pid: int, *, capacity: int = 4096, heartbeat_timeout: float = 5.0, event_source: str = "test-event-source", observer_version: str = "observer-envelope-v1", request_digest: str = "", collector_version: str = "test", kernel_release: str = "test", btf_fingerprint: str = "test", collector_binary_digest: str = "sha256:" + "0" * 64) -> None:
+    def __init__(self, request_id: str, root_pid: int, *, capacity: int = 4096, heartbeat_timeout: float = 5.0, event_source: str = "test-event-source", observer_version: str = "observer-envelope-v1", request_digest: str = "", collector_version: str = "test", kernel_release: str = "test", btf_fingerprint: str = "test", collector_binary_digest: str = "sha256:" + "0" * 64, worker_start_time: int = 0, worker_generation: str = "synthetic-worker-v1") -> None:
         if not request_id or root_pid <= 0 or capacity <= 0 or heartbeat_timeout <= 0:
             raise ValueError("invalid collector configuration")
         self.request_id = request_id
@@ -33,6 +33,8 @@ class RequestCollector:
         self.kernel_release = kernel_release
         self.btf_fingerprint = btf_fingerprint
         self.collector_binary_digest = collector_binary_digest
+        self.worker_start_time = worker_start_time
+        self.worker_generation = worker_generation
         self._started_at: float | None = None
         self._ended_at: float | None = None
         self._last_heartbeat: float | None = None
@@ -130,4 +132,9 @@ class RequestCollector:
             response_digest=response_digest,
             event_counts=tuple(sorted(self._event_counts.items())),
             collector_binary_digest=self.collector_binary_digest,
+            dropped_events=0,
+            sequence_gap_count=sum(1 for reason in self._dropped_reasons if reason == "sequence_gap_or_replay"),
+            worker_pid=self.root_pid,
+            worker_start_time=self.worker_start_time,
+            worker_generation=self.worker_generation,
         )
