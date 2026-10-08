@@ -1,0 +1,48 @@
+{
+  "report_version": "controlled-runtime-local-verification-v1",
+  "recorded_at_utc": "2026-10-07T12:45:29.914Z",
+  "source_revision": "f169d24b0cb9656c33db4233cc9fd4ac9a668fcc",
+  "acceptance_level": "development-regression-only",
+  "production_usable": false,
+  "results": {
+    "windows": {
+      "argv": [
+        "python",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-v"
+      ],
+      "exit_code": 0,
+      "tests_run": 186,
+      "passed": 180,
+      "skipped": 6,
+      "elapsed_seconds": 7.162
+    },
+    "wsl": {
+      "argv": [
+        "wsl.exe",
+        "-e",
+        "<machine2-source-path>",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-v"
+      ],
+      "exit_code": 0,
+      "tests_run": 186,
+      "passed": 186,
+      "skipped": 0,
+      "elapsed_seconds": 10.634
+    }
+  },
+  "source_file_digests": {
+    "scripts/check_controlled_dependencies.py": "sha256:63a0b80e1305eb312e91f524377c1cd7c84c5b7146ec51e46232bb006d063d39",
+    "tests/test_controlled_dependencies.py": "sha256:3f6c492017fe3511996246b8a6c1add6bd6c1c4969a1acbd28e1a6fced6267c8",
+    "observer_collector/controlled-runtime-requirements.txt": "sha256:a1c327eadb3f3b5c5ca582536aeefa4b3cd137c4ad2b8668a922a94d875d8230"
+  }
+}

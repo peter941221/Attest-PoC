@@ -1,0 +1,28 @@
+{
+  "acceptance_level": "direct-pinned-dependencies-only",
+  "declared_pins": {
+    "sglang": "0.5.19",
+    "sglang_requires_torch": "2.13.0",
+    "sglang_requires_torchaudio": "2.11.0",
+    "torchaudio_requires_torch": null
+  },
+  "environment_modified": false,
+  "full_dependency_resolution": false,
+  "inference_executed": false,
+  "production_usable": false,
+  "reason": "The wheel declares no Torch constraint; compatibility must be measured, not inferred from different release numbers",
+  "report_version": "controlled-dependency-preflight-v1",
+  "sources": [
+    {
+      "sha256": "sha256:a015eb2feb8a9b7807032b34591f65b5dd35e0fcbe9b097a24b195926c010d75",
+      "url": "https://pypi.org/pypi/sglang/0.5.19/json"
+    },
+    {
+      "sha256": "sha256:68db88b7093fcc0698a5171ef65a2bf7427a472b378a796bad943618714f7cef",
+      "url": "https://pypi.org/pypi/torchaudio/2.11.0/json",
+      "wheel_filename": "torchaudio-2.11.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+      "wheel_sha256": "sha256:6503c0bdb29daf2e6281bb70ea2dfe2c3553b782b619eb5d73bdadd8a3f7cecf"
+    }
+  ],
+  "status": "UNDECLARED_TORCH_COMPATIBILITY"
+}

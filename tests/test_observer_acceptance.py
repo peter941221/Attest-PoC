@@ -166,6 +166,7 @@ class ReleaseArtifactTests(unittest.TestCase):
             fingerprint = public_key_fingerprint(public)
             manifest = build_release_manifest(source_revision="a" * 40, files=files, coverage_scope="linux-request-v1", source_tree_digest="sha256:" + "b" * 64, artifact_roles={role: role for role in files}, public_key_fingerprint=fingerprint, dependency_lockfiles=["collector-lockfile", "proof-lockfile"], build_toolchain={"rust": "1.98.1", "clang": "18.1.3", "bpftool": "7.7.0"}, build_instructions=["build pinned artifacts"], known_limitations=["host root, GPU residue, swap, dumps, backups and side channels are not proven"])
             validate_production_manifest(manifest)
+            self.assertIn("netlink-guard-object", manifest["artifact_roles"].values())
             for role in PRODUCTION_ARTIFACT_ROLES:
                 damaged = copy.deepcopy(manifest)
                 damaged["artifact_roles"][role] = "unspecified"

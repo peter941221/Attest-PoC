@@ -1,0 +1,11 @@
+{
+  "production_usable": false,
+  "headless_cli": true,
+  "known_host_policy": "RejectPolicy",
+  "kernel": {
+    "stdout": "lockdown,capability,landlock,yama,apparmor,ima,evm294:LSM_HOOK(int, 0, netlink_send, struct sock *sk, struct sk_buff *skb)\n329:LSM_HOOK(int, 0, socket_create, int family, int type, int protocol, int kern)\n333:LSM_HOOK(int, 0, socket_bind, struct socket *sock, struct sockaddr *address,\n335:LSM_HOOK(int, 0, socket_connect, struct socket *sock, struct sockaddr *address,\nglibc\n107:  req.nlh.nlmsg_len = sizeof (req);\n108:  req.nlh.nlmsg_type = type;\n109:  req.nlh.nlmsg_flags = NLM_F_ROOT | NLM_F_MATCH | NLM_F_REQUEST;\n119:  return TEMP_FAILURE_RETRY (__sendto (h->fd, (void *) &req, sizeof (req), 0,\n183:\t  if (nlmh->nlmsg_type == NLMSG_DONE)\n189:\t  if (nlmh->nlmsg_type == NLMSG_ERROR)\n192:\t      if (nlmh->nlmsg_len < NLMSG_LENGTH (sizeof (struct nlmsgerr)))\n292:     RTM_GETLINK and RTM_GETADDR information.  We have to repeat\n323:  if (__netlink_request (&nh, RTM_GETLINK) < 0)\n335:  if (__netlink_request (&nh, RTM_GETADDR) < 0)\n362:\t  if (nlh->nlmsg_flags & NLM_F_DUMP_INTR)\n368:\t  if (nlh->nlmsg_type == NLMSG_DONE)\n371:\t  if (nlh->nlmsg_type == RTM_NEWLINK)\n394:\t  else if (nlh->nlmsg_type == RTM_NEWADDR)\n448:\t  if (nlh->nlmsg_type == NLMSG_DONE)\n451:\t  if (nlh->nlmsg_type == RTM_NEWLINK)\n544:\t  else if (nlh->nlmsg_type == RTM_NEWADDR)\nkernel\n1895:\tif (memcpy_from_msg(skb_put(skb, len), msg, len)) {\n1900:\terr = security_netlink_send(sk, skb);\n2162:\tnlh->nlmsg_type = type;\n2163:\tnlh->nlmsg_len = size;\n2164:\tnlh->nlmsg_flags = flags;\n2193:\t\tnlh->nlmsg_flags |= NLM_F_ACK_TLVS;\n2474:\t\tpayload += nlmsg_len(nlh);\n2495:\t\tif (!nlmsg_append(skb, nlmsg_len(nlh)))\n2499:\t\t       nlmsg_len(nlh));\n2534:\t\tif (nlh->nlmsg_len < NLMSG_HDRLEN || skb->len < nlh->nlmsg_len)\n2538:\t\tif (!(nlh->nlmsg_flags & NLM_F_REQUEST))\n2542:\t\tif (nlh->nlmsg_type < NLMSG_MIN_TYPE)\n2550:\t\tif (nlh->nlmsg_flags & NLM_F_ACK || err)\n2554:\t\tmsglen = NLMSG_ALIGN(nlh->nlmsg_len);\n",
+    "stderr": "",
+    "exit_code": 0
+  },
+  "shared_lock_released": true
+}

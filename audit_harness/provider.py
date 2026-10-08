@@ -7,6 +7,7 @@ from typing import Any, Awaitable, Callable, Protocol
 from zro_attest.canonical import response_commitment
 from zro_attest.audit_v5 import validate_digest
 from zro_attest.network_isolation import validate_network_isolation
+from zro_attest.netlink_guard import validate_netlink_guard
 
 
 class ObservationError(RuntimeError):
@@ -47,6 +48,7 @@ class CoverageEnvelope:
     syscall_abi_version: str = ""
     pending_mutations_at_end: int = -1
     network_isolation: dict[str, Any] | None = None
+    netlink_guard: dict[str, Any] | None = None
 
     def as_dict(self) -> dict[str, object]:
         value = {
@@ -84,6 +86,8 @@ class CoverageEnvelope:
         }
         if self.network_isolation is not None:
             value["network_isolation"] = self.network_isolation
+        if self.netlink_guard is not None:
+            value["netlink_guard"] = self.netlink_guard
         return value
 
     @classmethod
@@ -131,6 +135,7 @@ class CoverageEnvelope:
             syscall_abi_version=value.get("syscall_abi_version", ""),
             pending_mutations_at_end=value.get("pending_mutations_at_end", -1),
             network_isolation=value.get("network_isolation"),
+            netlink_guard=value.get("netlink_guard"),
         )
 
 
@@ -145,7 +150,7 @@ class ObservedCompletion:
     counters: dict[str, Any]
     coverage: CoverageEnvelope | None = None
 
-    def require_complete(self, expected_request: str, *, expected_collector_digest: str | None = None) -> dict[str, Any]:
+    def require_complete(self, expected_request: str, *, expected_collector_digest: str | None = None, expected_netlink_guard_digest: str | None = None) -> dict[str, Any]:
         if self.scope != "linux-request-v1" or self.complete is not True or type(self.dropped_events) is not int or self.dropped_events != 0:
             raise ObservationError("Observation coverage is incomplete")
         if self.request_commitment != expected_request or self.response_commitment != response_commitment(self.body):
@@ -181,12 +186,19 @@ class ObservedCompletion:
                 raise ObservationError("Invalid production observer identity")
             if coverage.boundary_barrier_version != "kernel-inflight-v2" or type(coverage.boundary_inflight) is not int or coverage.boundary_inflight != 0 or coverage.boundary_drain_complete is not True:
                 raise ObservationError("Incomplete kernel request boundary")
-            if coverage.syscall_abi_version != "linux-syscall-v3" or type(coverage.pending_mutations_at_end) is not int or coverage.pending_mutations_at_end != 0:
+            if coverage.syscall_abi_version not in {"linux-syscall-v3", "linux-syscall-v4"} or type(coverage.pending_mutations_at_end) is not int or coverage.pending_mutations_at_end != 0:
                 raise ObservationError("Incomplete syscall return coverage")
             try:
                 validate_network_isolation(coverage.network_isolation)
             except ValueError as error:
                 raise ObservationError("Incomplete private network isolation") from error
+            if coverage.syscall_abi_version == "linux-syscall-v4":
+                try:
+                    validate_netlink_guard(coverage.netlink_guard, coverage.network_isolation["namespace_inode"], expected_netlink_guard_digest)
+                except ValueError as error:
+                    raise ObservationError("Incomplete or untrusted netlink query guard") from error
+            elif coverage.netlink_guard is not None or expected_netlink_guard_digest is not None:
+                raise ObservationError("Netlink guard requires syscall v4; downgrade rejected")
             if type(coverage.baseline_sequence_end) is not int or coverage.baseline_sequence_end < 0 or any(type(key) is not str or type(count) is not int or count < 0 for key, count in coverage.baseline_event_counts):
                 raise ObservationError("Invalid baseline event coverage")
             if coverage.event_source != "ebpf-co-re" or not coverage.collector_version or not coverage.kernel_release or not coverage.btf_fingerprint:

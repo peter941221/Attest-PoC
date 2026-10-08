@@ -1,0 +1,231 @@
+{
+  "acceptance_level": "controlled-model-startup-only",
+  "cleanup": {
+    "exit_code": 0,
+    "stderr": "",
+    "stdout": ""
+  },
+  "gpu_preflight": {
+    "exit_code": 0,
+    "stderr": "",
+    "stdout": ""
+  },
+  "headless_cli": true,
+  "host_namespace_inode": 4026531833,
+  "inference_executed": false,
+  "known_host_policy": "RejectPolicy",
+  "model_archive_digest": "sha256:f9b7bb73ea8d85c0a040b21a461eb8c375cadb7f37cf4fb888822434a962474c",
+  "model_download": {
+    "exit_code": 0,
+    "result": {
+      "files": [
+        {
+          "path": ".gitattributes",
+          "sha256": "11ad7efa24975ee4b0c3c3a38ed18737f0658a5f75a0a96787b576a78a023361",
+          "size": 1519
+        },
+        {
+          "path": "LICENSE",
+          "sha256": "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e",
+          "size": 11343
+        },
+        {
+          "path": "README.md",
+          "sha256": "b19c806a904db6dc878a0462e70b551f6b7ac78dfbb88c2eb966ca2b9109ae15",
+          "size": 4917
+        },
+        {
+          "path": "config.json",
+          "sha256": "18e18afcaccafade98daf13a54092927904649e1dd4eba8299ab717d5d94ff45",
+          "size": 659
+        },
+        {
+          "path": "generation_config.json",
+          "sha256": "e558847a8b4402616f1273797b015104dc266fe4b520056fca88823ba8f8ebe6",
+          "size": 242
+        },
+        {
+          "path": "merges.txt",
+          "sha256": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3",
+          "size": 1671839
+        },
+        {
+          "path": "model.safetensors",
+          "sha256": "fdf756fa7fcbe7404d5c60e26bff1a0c8b8aa1f72ced49e7dd0210fe288fb7fe",
+          "size": 988097824
+        },
+        {
+          "path": "tokenizer.json",
+          "sha256": "c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539",
+          "size": 7031645
+        },
+        {
+          "path": "tokenizer_config.json",
+          "sha256": "5b5d4f65d0acd3b2d56a35b56d374a36cbc1c8fa5cf3b3febbbfabf22f359583",
+          "size": 7305
+        },
+        {
+          "path": "vocab.json",
+          "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+          "size": 2776833
+        }
+      ],
+      "production_usable": false,
+      "source_commit": "7ae557604adf67be50417f59c2c2f167def9a775",
+      "status": "MODEL_FILES_MATCH"
+    },
+    "stderr": ""
+  },
+  "observed_at_utc": "2026-10-07T12:58:22.255300+00:00",
+  "observer_release": "<machine2-release-path>",
+  "production_usable": false,
+  "readiness": {
+    "collector": {
+      "ok": true,
+      "status": {
+        "available": false,
+        "baseline_event_counts": {
+          "completed_syscalls": 4950,
+          "discarded_write_bytes": 2973,
+          "file_open": 4861,
+          "file_open_write_intent": 9,
+          "file_unlink": 1,
+          "file_write_attempt": 32,
+          "network_bind": 2,
+          "network_connect": 2,
+          "process_exec": 3,
+          "process_exit": 34,
+          "process_fork": 33,
+          "sensitive_log_marker": 38,
+          "successful_write_bytes": 4,
+          "syscall_failures": 954,
+          "syscall_return": 4950,
+          "unsupported_mutation_syscall": 5
+        },
+        "baseline_sequence_end": 9970,
+        "bpf_object": "<machine2-release-path>",
+        "bpf_object_available": true,
+        "btf_available": true,
+        "btf_fingerprint": "sha256:c0c2d95eb84d04b2332c7a456b9d6cf4d18974ee439abd1b44c20d9f738bcd38",
+        "capability_available": true,
+        "collector_binary_digest": "sha256:554e63df55cf5650eb6d13f7ac783b01ca32f407719ccdefbe7117596453064a",
+        "coverage_scope": [
+          "linux-request-v1"
+        ],
+        "event_source": "ebpf-co-re",
+        "kernel_release": "7.0.0-31-generic",
+        "loader_ready": true,
+        "network_isolation": {
+          "host_namespace_inode": 4026531833,
+          "inherited_fds_closed": true,
+          "interfaces": [
+            "lo"
+          ],
+          "namespace_inode": 4026533216,
+          "non_loopback_routes": 0,
+          "version": "private-loopback-v1"
+        },
+        "observer_errors": [
+          "background_activity",
+          "unclassified_write_descriptor",
+          "unsupported_mutation_syscall"
+        ],
+        "production_usable": false,
+        "reason": "eBPF programs attached but worker or observer integrity is unavailable",
+        "tracefs_readable": false,
+        "worker_generation": "worker-681706-112387042",
+        "worker_pid": 681706,
+        "worker_ready": false,
+        "worker_start_time": 112387042
+      }
+    },
+    "worker_error_type": "ConnectError"
+  },
+  "reason": "Managed model did not pass its health check under the unchanged controlled profile; no inference request or proof was released",
+  "release_path": "<machine2-release-path>",
+  "report_version": "machine2-controlled-model-startup-v1",
+  "service_active_after_cleanup": {
+    "exit_code": 4,
+    "stderr": "",
+    "stdout": "inactive\n"
+  },
+  "service_start": {
+    "exit_code": 0,
+    "stderr": "Running as unit: zro-model-016-125822.service; invocation ID: 2b36f8c6b28c4de989fe4838c3e8de8d\n",
+    "stdout": ""
+  },
+  "service_unit": "zro-model-016-125822",
+  "shared_lock_released": true,
+  "source_file_digests": {
+    "audit_harness/__init__.py": "sha256:ecee488efd2a125bdf58a67224fc1bafde36f54144f342e3803d43de053f1d34",
+    "audit_harness/collector.py": "sha256:a713dca442d82cb1ab124325745c8f7b79d9161049c9f4e46542aef983053bca",
+    "audit_harness/event_reader.py": "sha256:95b972759128df89f525762d88251626756a2dd869b6b36148c18f533fb9f538",
+    "audit_harness/event_source.py": "sha256:367b6ce614de23b9ce58eeec654d5b7c05fdf80a390aa6493501ff5d2d06cc30",
+    "audit_harness/linux_feasibility.py": "sha256:70cc2dad71f1ffa8a197772090d7623a4f69217a248ec3ee7bf42828c7ced8d3",
+    "audit_harness/provider.py": "sha256:4d579b1e0ec2eeca5e1dac3b863527a9fadc2971c02a18008a9d5162da155414",
+    "audit_harness/request_collector.py": "sha256:c7096660bbc299d873f61b4e44ebd43e55107434f6f2810187e8d808ca72a353",
+    "audit_harness/rpc.py": "sha256:c84e5047f7deff5af08422bbe96d44245ffe1e8aad3b52377c7b70af2ccd8ff5",
+    "audit_harness/rpc_provider.py": "sha256:0c1460bce9983e68dbc415c1143c730138ba815fc814cc5ea0e674717fc89aa3",
+    "audit_harness/strace_provider.py": "sha256:4f9c04409430f5440edd0816591bfdd2bb205e21d25ca6c44394b22fa96cd0c7",
+    "audit_harness/strace_runner.py": "sha256:907376766d0095363160d0580822c496e2d9f9ffd0c7830dd77aa0601857fdf6",
+    "inference_service/__init__.py": "sha256:3bc3f35483783d30cffc5966259cb63e9490e95e4fec453c39e1e486d3d6f150",
+    "inference_service/app.py": "sha256:95096774ba1a094dc47484ec815272a066e31f744c6155aef8c9ea82395af4cd",
+    "inference_service/audit.py": "sha256:97b305e991bfbb54bce7af9147fd8ad8f182c75d869288a952be60fb544e931b",
+    "inference_service/controlled_worker.py": "sha256:bb37204d7040faeb7a797a7cefd72014f10bc255e9005a46876f5fd915605b09",
+    "inference_service/service.py": "sha256:b58a0e0379f187c560ffdb996130923e4c158541077ca8dde5ed63821b453e88",
+    "inference_service/sglang_client.py": "sha256:e53a4cbf03dc726c688419e95abe0f0677c64a8fa510ad5b43418e93c9acc398",
+    "scripts/audit_probe.py": "sha256:7cba4558a38bf9054f7aa697a919ed73178b4734386b2fc615665df0e5552174",
+    "scripts/build_offline_verifier.py": "sha256:aeaf076ea78dce0584f3c11b11277281cfaf3d621c4726343598cf0136aea017",
+    "scripts/check_controlled_dependencies.py": "sha256:63a0b80e1305eb312e91f524377c1cd7c84c5b7146ec51e46232bb006d063d39",
+    "scripts/check_controlled_runtime.py": "sha256:bf061a2b077d3797089c74e79f5d573f082e5ecf3bbec5effedf5847b370bb94",
+    "scripts/check_docker_runtime.py": "sha256:2ae43b544ac027beb5482b7ea8acfdac5b0fc43cd54a3122ba3b4fa2c57b415a",
+    "scripts/check_linux_event_sources.py": "sha256:1c6a653f8a795762de05991c8bc864d945bee8baf394a14cfc629717afc30359",
+    "scripts/check_linux_observer.py": "sha256:f829eda643edb7fc6006d312a127b0491069ffe47265ba825001bf90b6b528b6",
+    "scripts/check_private_network.py": "sha256:afdadaac3f351b2c780c2c9ab490db96bb2cd47544174c95a0f510ec7a516907",
+    "scripts/gen_model_manifest.py": "sha256:b555c1ab720922c02b0786a3ec7adb0a6d495f708f3f71b056eb4adee4af3047",
+    "scripts/gen_release_manifest.py": "sha256:a390fc8657b92520740378e3fcb13db658c140886870cb3d6cc001d257a71ed9",
+    "scripts/gen_runtime_manifest.py": "sha256:8d3fc8c2b2109d1a352a10ecc237b674ca718f3595b11bfc15920a433f1e30de",
+    "scripts/linux_observer_worker.py": "sha256:0ceb161cc9161992bde69c585e8f89867158bf55668f54473cb068da0293e3df",
+    "scripts/run_acceptance.py": "sha256:20476ce90b24e7b9052f0b53faeae3a48c432ea4699c9ac73ce435ea134aed12",
+    "scripts/run_collector_fault_matrix.py": "sha256:61d75c68e7394d425899a1ae575daf7a6d486f47948a74b0cc40131b6df32793",
+    "scripts/run_controlled_sglang.py": "sha256:21872e89ad4011c922be9cc1faf1c4776979281389a704fec8b7e914b111dc55",
+    "scripts/run_demo.py": "sha256:e3d5e9725edc706f7b8deb0eab68c19c38ba578a59c8df361606f1f281360674",
+    "scripts/run_external_audit.py": "sha256:c6d42ada5108fbffe84b9a62c0e51932403f668e6a75fca59a211bc2b39c96c5",
+    "scripts/run_hardening_acceptance.py": "sha256:f20db19970fc60e982f34331269a96383d3c7adfedbd7c563d7c1338ce93992d",
+    "scripts/run_linux_observer_matrix.py": "sha256:f5aaee130f21d9b34d9cf738750e3004695e002016dea73553ad093c8bd5ad25",
+    "scripts/run_observer_benchmark.py": "sha256:346379903b4e3388c8e9ebc5a25e191d72336040716e258068ec7fe124a607b9",
+    "scripts/run_production_acceptance.py": "sha256:65a1cf719e1bbc00ffaa157e0c03c16241d3650f51f6580bbeb116ba986fbaf0",
+    "scripts/run_sp1_coverage_check.py": "sha256:1fe1d38b1114e5d8aebd1a8aa5e11a9bc63d8d9c73a0b6debaaafa34521ee3d9",
+    "scripts/run_sp1_external_demo.py": "sha256:35c672d4f1ddbffd5139fe993102e7662c4fddac90233f94670994aa6daa571a",
+    "scripts/run_strace_probe.py": "sha256:6f143294beebe36b884c1730efa9912a0c704e1906737c361aad102c28a8c99f",
+    "scripts/verify_evidence_pack.py": "sha256:1641dcf5753d8b9f3c192b936f6115931cca963c79157dee5b241d4f8db00b4d",
+    "scripts/verify_release_manifest.py": "sha256:ab31d64500dddcae80f90aff73a1837e51da212fb8a1338417289ac54e98267c",
+    "zro_attest/__init__.py": "sha256:fe86faa940d1f67e3d107754dc43d65be32d6ffe26f487e1443793d07f9fa0ed",
+    "zro_attest/audit_v4.py": "sha256:8deb39d472ea14c3a98ebdb1d398c2917475e51dffa43c754fe8350221479ee1",
+    "zro_attest/audit_v5.py": "sha256:a3b014494d71363416e7d630a2d6e0e9952fe0ed19960fd9fe7348e25c4db744",
+    "zro_attest/binding.py": "sha256:bbfe682fd88bc14e260692c49df18f69d850195b468287db29a4695771cb91c5",
+    "zro_attest/canonical.py": "sha256:c432c7d00806daeb87dd60a33bb991f47a1e062f108e5bfe671627e5b65ecbcb",
+    "zro_attest/config.py": "sha256:a02d728bbc384317c523f5072b0d24e04c5a71bc3d8b704f8ae01f6adb94077b",
+    "zro_attest/http.py": "sha256:fb73863b6ffcfe684d705f0dfe22c0cc4c7259ed085a60cc8a8010167196853f",
+    "zro_attest/manifest.py": "sha256:f883b97ca69af8308cb3c943e9ae141c45c54f492a1849fe53c4f792b0c0bb66",
+    "zro_attest/network_isolation.py": "sha256:50e4b86dc28bf6044440502ed5c7061b8340f2036eab7e21838cd29f6a3c69f0",
+    "zro_attest/offline_evidence.py": "sha256:1115d3ce655bf82265289eb50de24bcb5fdc50e9904dd3e260456a0f0bdbc3f7",
+    "zro_attest/proof_cli.py": "sha256:067d385df6eeae1bd446b35e7401b9c6d78c0367a484b8d96f7b70d4b0b879d1",
+    "zro_attest/protocol.py": "sha256:09f1b151d29d0a6cd94116151b52c73a1e1aa95e349fc04a1ebc1606215cfec9",
+    "zro_attest/release_manifest.py": "sha256:94fd937885bc6dfe46666b3c6417ef28c41980b6659f082d653a486577b57130",
+    "zro_attest/runtime.py": "sha256:aaa0fe3880c73e791e25c2f7d8389641965d0da47de462d20c21215d62e1ffce"
+  },
+  "source_revision": "f169d24b0cb9656c33db4233cc9fd4ac9a668fcc",
+  "startup_elapsed_seconds": 20.276362700009486,
+  "startup_journal": {
+    "exit_code": 0,
+    "stderr": "",
+    "stdout": "Oct 07 16:00:12 germany systemd[1]: Started zro-model-016-125822.service - <machine2-release-path> --socket <runtime-socket-path>\n"
+  },
+  "status": "BLOCKED",
+  "systemd_properties": {
+    "exit_code": 0,
+    "stderr": "",
+    "stdout": "MainPID=681705\nLimitMEMLOCK=67108864\nCapabilityBoundingSet=cap_perfmon cap_bpf\nAmbientCapabilities=cap_perfmon cap_bpf\nUser=zro-collector\nGroup=zro-gateway\nPrivateNetwork=yes\nNoNewPrivileges=yes\nRestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\nMemoryDenyWriteExecute=yes\nRestrictNamespaces=yes\nActiveState=active\nSubState=running\n"
+  }
+}

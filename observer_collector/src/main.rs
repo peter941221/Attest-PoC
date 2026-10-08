@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 
 const MAX_FRAME_BYTES: usize = 64 * 1024;
 
+#[cfg(feature = "ebpf")]
+mod netlink_guard;
+
 #[derive(Serialize)]
 struct ProbeStatus {
     event_source: &'static str,
@@ -116,6 +119,7 @@ mod ebpf {
         start_time: u64,
         generation: String,
         network: NetworkIsolation,
+        netlink_guard: Option<super::netlink_guard::NetlinkGuard>,
     }
 
     #[derive(Clone)]
@@ -196,6 +200,14 @@ mod ebpf {
                 return Ok(None);
             };
             let network = NetworkIsolation::inspect()?;
+            let netlink_guard = env::var_os("ZRO_NETLINK_GUARD_OBJECT")
+                .map(|path| {
+                    super::netlink_guard::NetlinkGuard::load(
+                        Path::new(&path),
+                        network.namespace_inode,
+                    )
+                })
+                .transpose()?;
             let value: Value = serde_json::from_str(&command_json.to_string_lossy())
                 .map_err(|error| format!("invalid ZRO_WORKER_COMMAND: {error}"))?;
             let command = value
@@ -286,10 +298,18 @@ mod ebpf {
                 start_time,
                 generation,
                 network,
+                netlink_guard,
             })))
         }
 
         fn ready(&self) -> bool {
+            if self
+                .netlink_guard
+                .as_ref()
+                .is_some_and(|guard| guard.evidence().is_err())
+            {
+                return false;
+            }
             if self.network.validate().is_err() || !self.tree_is_isolated() {
                 return false;
             }
@@ -526,6 +546,7 @@ mod ebpf {
         baseline_lost_events: u64,
         syscall_entries: BTreeMap<(u32, u64), ObserverEvent>,
         network_namespace_inode: u64,
+        has_netlink_guard: bool,
     }
 
     impl RuntimeState {
@@ -549,6 +570,7 @@ mod ebpf {
                 baseline_lost_events: 0,
                 syscall_entries: BTreeMap::new(),
                 network_namespace_inode: 0,
+                has_netlink_guard: false,
             }
         }
 
@@ -631,8 +653,12 @@ mod ebpf {
         }
 
         fn record_event(&mut self, event: ObserverEvent) {
+            if (event.descriptor_kind == 7 || event.kind == 25) && !self.has_netlink_guard {
+                self.mark_failure("netlink_guard_missing");
+                return;
+            }
             if event.network_namespace_inode != self.network_namespace_inode
-                || (event.descriptor_kind == 3
+                || (matches!(event.descriptor_kind, 3 | 7)
                     && event.socket_namespace_inode != self.network_namespace_inode)
             {
                 self.mark_failure("network_namespace_mismatch");
@@ -749,7 +775,7 @@ mod ebpf {
                 }
                 return;
             }
-            if event.operation_id == 0 || !matches!(event.phase, 1 | 2) || event.descriptor_kind > 6
+            if event.operation_id == 0 || !matches!(event.phase, 1 | 2) || event.descriptor_kind > 7
             {
                 self.mark_failure("malformed_syscall_phase");
                 return;
@@ -811,11 +837,14 @@ mod ebpf {
                     2 => "successful_ipc_write_bytes",
                     3 => "successful_network_send_bytes",
                     4 => "discarded_write_bytes",
+                    7 => "successful_netlink_query_bytes",
                     _ => return,
                 };
                 *counts.entry(name.into()).or_default() += bytes;
             } else if event.kind == 24 {
-                let name = if event.descriptor_kind == 2 {
+                let name = if event.descriptor_kind == 7 {
+                    "successful_netlink_query_bytes"
+                } else if event.descriptor_kind == 2 {
                     "successful_ipc_write_bytes"
                 } else {
                     "successful_network_send_bytes"
@@ -1086,6 +1115,10 @@ mod ebpf {
                     .lock()
                     .map_err(|_| "collector state poisoned")?
                     .network_namespace_inode = worker.network.namespace_inode;
+                state
+                    .lock()
+                    .map_err(|_| "collector state poisoned")?
+                    .has_netlink_guard = worker.netlink_guard.is_some();
             }
             let inflight_map_ref = object
                 .maps()
@@ -1604,6 +1637,26 @@ mod ebpf {
                             generated_events,
                         ) {
                             Ok(mut coverage) => {
+                                if let Some(guard) = self
+                                    .worker
+                                    .as_ref()
+                                    .and_then(|worker| worker.netlink_guard.as_ref())
+                                {
+                                    match guard.evidence() {
+                                        Ok(evidence) => {
+                                            coverage["netlink_guard"] = evidence;
+                                            coverage["syscall_abi_version"] =
+                                                json!("linux-syscall-v4");
+                                        }
+                                        Err(error) => {
+                                            state.mark_failure("netlink_guard_unavailable");
+                                            return super::response_error(
+                                                "OBSERVER_UNAVAILABLE",
+                                                error,
+                                            );
+                                        }
+                                    }
+                                }
                                 coverage["boundary_barrier_version"] = json!("kernel-inflight-v2");
                                 coverage["pending_mutations_at_end"] =
                                     json!(pending.unwrap_or(u64::MAX));
@@ -1712,14 +1765,18 @@ mod ebpf {
             11 | 12 if event.descriptor_kind == 2 => "ipc_write_attempt",
             11 | 12 if event.descriptor_kind == 3 => "network_send_attempt",
             11 | 12 if event.descriptor_kind == 4 => "discard_write_attempt",
+            11 | 12 if event.descriptor_kind == 7 => "netlink_query_attempt",
             11 | 12 => "file_write_attempt",
             13 => "file_rename",
             14 => "file_unlink",
             20 => "network_connect",
+            21 if event.descriptor_kind == 7 => "netlink_kernel_bind",
             21 => "network_bind",
             22 => "network_listen",
             23 => "network_accept",
             24 if event.descriptor_kind == 2 => "ipc_send_attempt",
+            24 if event.descriptor_kind == 7 => "netlink_query_attempt",
+            25 => "netlink_socket_create",
             24 => "network_send_attempt",
             90 => "unsupported_mutation_syscall",
             _ => return None,
@@ -1731,13 +1788,18 @@ mod ebpf {
             || (matches!(event.kind, 11 | 12)
                 && (event.value == 2
                     || (event.descriptor_kind == 3 && is_external_network(event))
-                    || !matches!(event.descriptor_kind, 2 | 3 | 4)))
-            || (event.kind == 24 && event.descriptor_kind != 2 && is_external_network(event))
+                    || !matches!(event.descriptor_kind, 2 | 3 | 4 | 7)))
+            || (event.kind == 24
+                && !matches!(event.descriptor_kind, 2 | 7)
+                && is_external_network(event))
             || (event.kind == 10 && event.flags & (0x3 | 0x40 | 0x200) != 0)
             || (event.kind == 20 && is_external_network(event))
     }
 
     fn is_external_network(event: &ObserverEvent) -> bool {
+        if event.address_family == 16 && event.descriptor_kind == 7 {
+            return false;
+        }
         match event.address_family {
             1 => event.descriptor_kind != 2,
             2 => {
@@ -2070,6 +2132,37 @@ mod ebpf {
         #[test]
         fn event_abi_is_fixed() {
             assert_eq!(std::mem::size_of::<ObserverEvent>(), 144);
+        }
+
+        #[test]
+        fn unguarded_netlink_is_never_accepted_as_safe_metadata() {
+            let mut state = state();
+            let frame = syscall_event(&state, 0, 1, 0, 7);
+            state.record_event(frame);
+            assert!(state
+                .global_dropped_reasons
+                .contains("netlink_guard_missing"));
+        }
+
+        #[test]
+        fn guarded_queries_are_not_counted_as_network_egress() {
+            let mut state = state();
+            state.has_netlink_guard = true;
+            let mut entry = syscall_event(&state, 0, 1, 0, 7);
+            entry.value = 8;
+            entry.kind = 24;
+            state.record_event(entry);
+            let mut returned = entry;
+            returned.sequence = 1;
+            returned.phase = 2;
+            returned.syscall_result = 20;
+            state.record_event(returned);
+            let counts = &state.active.as_ref().unwrap().event_counts;
+            assert_eq!(counts.get("successful_netlink_query_bytes"), Some(&20));
+            assert!(state.global_dropped_reasons.is_empty());
+            assert!(state.active.as_ref().unwrap().dropped_reasons.is_empty());
+            assert!(!counts.contains_key("successful_network_send_bytes"));
+            assert!(!state.global_dropped_reasons.contains("background_activity"));
         }
 
         #[test]

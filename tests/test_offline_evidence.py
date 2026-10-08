@@ -42,6 +42,7 @@ class OfflineEvidenceTests(unittest.TestCase):
             artifact.write_bytes(role.encode())
             self.artifacts[role] = artifact
         key = Ed25519PrivateKey.generate()
+        self.signing_key = key
         self.public_key = key.public_key().public_bytes_raw()
         self.fingerprint = public_key_fingerprint(self.public_key)
         self.manifest = build_release_manifest(source_revision="test-revision", files=self.artifacts, coverage_scope="linux-request-v1", release_id="test-only", source_tree_digest="sha256:" + "a" * 64, build_toolchain={"rust": "test", "clang": "test", "bpftool": "test"}, dependency_lockfiles=["collector-lockfile", "proof-lockfile"], artifact_roles={role: role for role in self.artifacts}, public_key_fingerprint=self.fingerprint, build_instructions=["test fixture, not a customer release"], known_limitations=["test verifier mocked; malicious host excluded"])
@@ -67,6 +68,32 @@ class OfflineEvidenceTests(unittest.TestCase):
         verifier.assert_called_once()
         self.assertEqual(verifier.call_args.kwargs["command"], [str(self.artifacts["sp1-host"])])
         self.assertNotIn("customer-owned", str(self.pack))
+
+    @patch("proxy.verifier.verify_sp1")
+    def test_v4_guard_is_pinned_to_its_signed_release_artifact(self, verifier):
+        from tests.test_netlink_guard import guard_fixture
+        artifact = Path(self.directory.name) / "netlink-guard-object"
+        artifact.write_bytes(b"test-only guard object")
+        self.artifacts["netlink-guard-object"] = artifact
+        self.manifest["files"]["netlink-guard-object"] = file_digest(artifact)
+        self.manifest["artifact_roles"]["netlink-guard-object"] = "netlink-guard-object"
+        self.manifest["required_artifacts"] = sorted(self.artifacts)
+        self.signature = sign_manifest(self.manifest, self.signing_key.private_bytes_raw())
+        coverage = copy.deepcopy(self.pack["proof_bundle"]["coverage"])
+        coverage.update(syscall_abi_version="linux-syscall-v4", netlink_guard=guard_fixture())
+        coverage["netlink_guard"]["object_digest"] = file_digest(artifact)
+        value, _ = prepare_sp1_input(self.trusted["model_manifest_digest"], self.trusted["runtime_manifest_digest"], self.request, self.expected_nonce, response_body=self.response, coverage=coverage, now=1000)
+        bundle = {**self.pack["proof_bundle"], **value, "proof_id":"proof-" + value["session_id"]}
+        _, _, bundle = finish_sp1_exchange(value, self.response, bundle, coverage=coverage)
+        pack = build_evidence_pack(bundle, "test-only")
+        self.assertEqual(self.verify(pack=pack)["status"], "PASS")
+        verifier.assert_called_once()
+        with self.assertRaisesRegex(ValueError, "every release artifact"):
+            verify_evidence_pack(pack, self.manifest, self.signature, self.public_key, self.fingerprint, {name:path for name, path in self.artifacts.items() if name != "netlink-guard-object"}, self.request, self.response, self.trusted, expected_nonce=self.expected_nonce, now=1001)
+        changed = copy.deepcopy(pack)
+        changed["proof_bundle"]["coverage"]["netlink_guard"]["object_digest"] = "sha256:" + "0" * 64
+        with self.assertRaises(ValueError):
+            self.verify(pack=changed)
 
     def test_manifest_tampering_and_unpinned_key_are_rejected(self):
         changed = copy.deepcopy(self.manifest)

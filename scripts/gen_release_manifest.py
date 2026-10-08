@@ -69,7 +69,7 @@ def main() -> None:
     files = dict(args.artifacts)
     roles = dict(args.artifact_role)
     if args.manifest_version == "release-manifest-v2":
-        required_roles = {"collector", "bpf-co-re", "offline-verifier"}
+        required_roles = {"collector", "bpf-co-re", "netlink-guard-object", "offline-verifier"}
         if not required_roles.issubset(set(roles.values())):
             parser.error("release-manifest-v2 requires collector, bpf-co-re, and offline-verifier artifact roles")
         if not args.source_tree_digest:

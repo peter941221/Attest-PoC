@@ -1,0 +1,57 @@
+{
+  "report_version": "controlled-runtime-local-verification-v1",
+  "recorded_at_utc": "2026-10-07T14:05:10.697Z",
+  "source_revision": "f169d24b0cb9656c33db4233cc9fd4ac9a668fcc",
+  "acceptance_level": "development-regression-only",
+  "production_usable": false,
+  "results": {
+    "windows": {
+      "argv": [
+        "python",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-q"
+      ],
+      "exit_code": 0,
+      "tests_run": 188,
+      "passed": 182,
+      "skipped": 6,
+      "elapsed_seconds": 8.779
+    },
+    "wsl": {
+      "argv": [
+        "wsl.exe",
+        "-e",
+        "<machine2-source-path>",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-q"
+      ],
+      "exit_code": 0,
+      "tests_run": 188,
+      "passed": 188,
+      "skipped": 0,
+      "elapsed_seconds": 12.045
+    }
+  },
+  "artifact_graph": {
+    "artifact_count": 203,
+    "all_artifacts_digest_pinned": true,
+    "independent_rebuild_completed": false
+  },
+  "source_file_digests": {
+    "scripts/check_controlled_dependencies.py": "sha256:63a0b80e1305eb312e91f524377c1cd7c84c5b7146ec51e46232bb006d063d39",
+    "tests/test_controlled_dependencies.py": "sha256:3f6c492017fe3511996246b8a6c1add6bd6c1c4969a1acbd28e1a6fced6267c8",
+    "inference_service/controlled_worker.py": "sha256:73aa59d7cc410d5a9f614a14bf6f29ba0da1600e9b7e09aa691da5588d37c410",
+    "scripts/run_controlled_sglang.py": "sha256:2ba212188dcaa9f7936e633cde1083abd873d30e7acde7035d848732f66896d6",
+    "tests/test_private_network.py": "sha256:a2d10cf0186ff91d886980990ba277cda40656a9bf3a795e753c048d57faf048",
+    "observer_collector/controlled-runtime-requirements.txt": "sha256:a1c327eadb3f3b5c5ca582536aeefa4b3cd137c4ad2b8668a922a94d875d8230",
+    "observer_collector/controlled-runtime-linux-cp312.lock": "sha256:3e8785e73130a0f37b8f2789bd380da4e6ff645bf3f33e10067698a7a8232c2e"
+  }
+}

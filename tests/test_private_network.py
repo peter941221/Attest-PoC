@@ -86,6 +86,21 @@ class WorkerSettingsTests(unittest.TestCase):
         self.assertEqual(child_environment["HF_HUB_OFFLINE"], "1")
         self.assertTrue(child_environment["HF_HOME"].startswith("/run/"))
 
+    def test_compiler_caches_cannot_inherit_the_host_home(self):
+        settings = WorkerSettings.from_dict(self.value)
+        with patch.dict(os.environ, {"HOME":"/home/private", "TORCHINDUCTOR_CACHE_DIR":"/home/private/inductor", "TRITON_CACHE_DIR":"/home/private/triton"}):
+            environment = settings.child_environment()
+        self.assertEqual(environment["HOME"], "/run/zro-attest/engine-cache")
+        self.assertEqual(environment["TORCHINDUCTOR_CACHE_DIR"], "/run/zro-attest/engine-cache/torch-inductor")
+        self.assertEqual(environment["TRITON_CACHE_DIR"], "/run/zro-attest/engine-cache/triton")
+        self.assertEqual(environment["PYTHONDONTWRITEBYTECODE"], "1")
+
+    def test_the_frontend_suppresses_source_bytecode_writes(self):
+        import subprocess
+        import sys
+        result = subprocess.run([sys.executable, "-c", "import scripts.run_controlled_sglang,sys; assert sys.dont_write_bytecode"], capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+
     def test_unsafe_configuration_is_rejected(self):
         for changed in ({"python_executable":"python"}, {"model_path":"relative"}, {"worker_socket":"/tmp/worker.sock"}, {"worker_socket":"/run/"+"a"*108}, {"port":True}, {"port":80}, {"startup_timeout":float("inf")}, {"request_timeout":0}, {"environment":{"HTTP_PROXY":"proxy"}}, {"environment":{"CUDA_HOME":1}}, {"host":"0.0.0.0"}, {"command":["sh","-c","unsafe"]}):
             with self.subTest(changed=changed), self.assertRaises(ValueError):

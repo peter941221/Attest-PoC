@@ -1,0 +1,137 @@
+{
+  "native_runtime_sources_match": true,
+  "native_scope": {
+    "gpu_experiment_started": false,
+    "kernel_guard_attached": false,
+    "live_query_allow_and_deny_matrix_completed": false,
+    "shared_lock_released": true,
+    "worker_not_spawned": true
+  },
+  "production_acceptance": "BLOCKED_BPF_LSM_NOT_ACTIVE",
+  "production_usable": false,
+  "recorded_at_utc": "2026-10-08T02:51:12.080726+00:00",
+  "report_version": "netlink-guard-local-verification-v1",
+  "results": {
+    "diff_hygiene": {
+      "argv": [
+        "git",
+        "diff",
+        "--check"
+      ],
+      "elapsed_seconds": 0.048,
+      "exit_code": 0
+    },
+    "windows_python": {
+      "argv": [
+        "python",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-q"
+      ],
+      "elapsed_seconds": 8.889,
+      "exit_code": 0,
+      "passed": 190,
+      "skipped": 10,
+      "tests_run": 200
+    },
+    "wsl_bpf_guard": {
+      "argv": [
+        "wsl.exe",
+        "-e",
+        "clang",
+        "-O2",
+        "-g",
+        "-target",
+        "bpf",
+        "-D__TARGET_ARCH_x86",
+        "-Iobserver_collector/bpf",
+        "-c",
+        "observer_collector/bpf/zro_netlink_guard.bpf.c",
+        "-o",
+        "/tmp/zro-netlink-018.bpf.o"
+      ],
+      "elapsed_seconds": 0.388,
+      "exit_code": 0
+    },
+    "wsl_bpf_observer": {
+      "argv": [
+        "wsl.exe",
+        "-e",
+        "clang",
+        "-O2",
+        "-g",
+        "-target",
+        "bpf",
+        "-D__TARGET_ARCH_x86",
+        "-Iobserver_collector/bpf",
+        "-c",
+        "observer_collector/bpf/zro_observer.bpf.c",
+        "-o",
+        "/tmp/zro-observer-018.bpf.o"
+      ],
+      "elapsed_seconds": 0.451,
+      "exit_code": 0
+    },
+    "wsl_python": {
+      "argv": [
+        "wsl.exe",
+        "-e",
+        "<machine2-source-path>",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-q"
+      ],
+      "elapsed_seconds": 15.941,
+      "exit_code": 0,
+      "passed": 200,
+      "skipped": 0,
+      "tests_run": 200
+    },
+    "wsl_rust": {
+      "argv": [
+        "wsl.exe",
+        "-e",
+        "<machine2-source-path>",
+        "+stable",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "observer_collector/Cargo.toml",
+        "--features",
+        "ebpf"
+      ],
+      "elapsed_seconds": 2.646,
+      "exit_code": 0,
+      "passed": 23
+    }
+  },
+  "source_file_digests": {
+    "audit_harness/provider.py": "sha256:d7d951f6fb7d40144a7194e0b32ecc60009967b9a623f9a0dbe63b58a71a105e",
+    "inference_service/app.py": "sha256:6d3268343911e537fa990974decd54ce52193925554a4cd0f6ef4aa6eaef00cd",
+    "observer_collector/bpf/netlink_query.h": "sha256:ea7a28cdca3e62d6d7daa6debac14eb8514d6bc0d01f7e20fc471d514050102a",
+    "observer_collector/bpf/zro_netlink_guard.bpf.c": "sha256:85e6537caa04e70eea47195566a87b984fa4198b9874722d7a046501ebb236bd",
+    "observer_collector/bpf/zro_observer.bpf.c": "sha256:f69af796f77a042357d6bc38254a2e7e28ae78821f07eee853c2b2f01555791a",
+    "observer_collector/build.sh": "sha256:a2a13de301fed65884beeab41297a87befcce7473eb5871d8e89b7500adae78e",
+    "observer_collector/src/main.rs": "sha256:409c9bd0beef604dfa950c05a72825aeb1ef87fd339a5ee0c9d0846e51e6dc74",
+    "observer_collector/src/netlink_guard.rs": "sha256:7ff537133274a7a49156a59d49b6cd84fe7863c46086e0494a51bf88e3f3202b",
+    "observer_collector/systemd/zro-collector.service": "sha256:93fd893bf81d93c936bec2a82e51d7db722e0b6dbb48b0f7878a1ca70da8825e",
+    "proxy/app.py": "sha256:77f4f6d7aa900af955c5955d08eff46d096b2b9ce800d44833a9ca71a006e2ac",
+    "proxy/verifier.py": "sha256:32bb75f454e74bcb30a2d758d6a83460c247a0450e165549f89b315dd800c347",
+    "scripts/check_netlink_guard.py": "sha256:5838a2e214fc7f458039db3a3a26a644e623dc818267d43bee0d6b1fd27b0411",
+    "tests/test_netlink_guard.py": "sha256:25c518346b178ec2b52a03c1cac14ca90f85ae648ac157f6fc08158e29864135",
+    "tests/test_observer_acceptance.py": "sha256:a9e592f5d2c6d2d77aabbe5d5fe11d931d2a10ff9823ee1ca52a9876ba8ef9bb",
+    "tests/test_offline_evidence.py": "sha256:1509f8a958a16dc0f9c09857c66b5670446c10c86c4d1eb19c0bd7781cda6899",
+    "zro_attest/netlink_guard.py": "sha256:333dc8ea5a116cca85f2b375361d81547e9813a623b0d8e1e5f75e572d4e5118",
+    "zro_attest/offline_evidence.py": "sha256:ca48a52c8f5a78cbe17fc4a0165f5cbe5d6984e39a3216499d77dad27cfeb7e3",
+    "zro_attest/release_manifest.py": "sha256:ad569d8687cdc6fa8f66cded691f3210ebd22141f2111dba33354a959ac76134"
+  },
+  "source_revision": "f169d24b0cb9656c33db4233cc9fd4ac9a668fcc",
+  "status": "DEVELOPMENT_CHECKS_PASS",
+  "working_tree_modified": true
+}

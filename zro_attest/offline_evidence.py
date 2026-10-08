@@ -98,6 +98,10 @@ def verify_evidence_pack(pack: dict[str, Any], manifest: dict[str, Any], signatu
         raise ValueError("proof guest identity does not match signed release")
     pinned = dict(trusted)
     pinned["collector_binary_digest"] = file_digest(roles["collector"])
+    if bundle.get("coverage", {}).get("syscall_abi_version") == "linux-syscall-v4":
+        if "netlink-guard-object" not in roles:
+            raise ValueError("signed release is missing the netlink guard object")
+        pinned["netlink_guard_object_digest"] = file_digest(roles["netlink-guard-object"])
     validate_nonce(expected_nonce)
     if bundle.get("nonce") != expected_nonce:
         raise ValueError("evidence nonce does not match the customer request challenge")

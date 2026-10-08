@@ -70,10 +70,11 @@ class WorkerSettings:
         temporary = str(PurePosixPath(self.worker_socket).parent / "engine-cache")
         configured = dict(self.environment)
         cuda_home = configured.get("CUDA_HOME", "/usr/local/cuda-13.0")
-        return {**configured, "CUDA_HOME":cuda_home, "FLASHINFER_CUDA_ARCH_LIST":configured.get("FLASHINFER_CUDA_ARCH_LIST", "12.0f"), "PATH":f"{cuda_home}/bin:{PurePosixPath(self.python_executable).parent}:/usr/bin:/bin",
+        return {**configured, "CUDA_HOME":cuda_home, "FLASHINFER_CUDA_ARCH_LIST":configured.get("FLASHINFER_CUDA_ARCH_LIST", "12.0f"), "PATH":f"{cuda_home}/bin:{PurePosixPath(self.python_executable).parent}:/usr/bin:/bin", "HOME":temporary,
                 "PYTHONDONTWRITEBYTECODE":"1", "HF_HUB_OFFLINE":"1", "TRANSFORMERS_OFFLINE":"1",
                 "HF_HOME":temporary + "/huggingface", "TORCH_HOME":temporary + "/torch",
                 "TORCH_EXTENSIONS_DIR":temporary + "/torch-extensions", "XDG_CACHE_HOME":temporary,
+                "TORCHINDUCTOR_CACHE_DIR":temporary + "/torch-inductor", "TRITON_CACHE_DIR":temporary + "/triton",
                 "FLASHINFER_WORKSPACE_BASE":temporary + "/flashinfer", "CUDA_CACHE_PATH":temporary + "/cuda",
                 "SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION":"false"}
 

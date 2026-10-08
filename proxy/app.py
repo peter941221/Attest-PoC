@@ -30,6 +30,7 @@ def create_proxy_app(*, upstream_client: httpx.AsyncClient | None = None, upstre
         "model_manifest_digest": os.environ.get("ZRO_TRUSTED_MODEL_DIGEST", "sha256:model" if selected_mode == "diagnostic" else ""),
         "runtime_manifest_digest": os.environ.get("ZRO_TRUSTED_RUNTIME_DIGEST", "sha256:runtime" if selected_mode == "diagnostic" else ""),
         "collector_binary_digest": os.environ.get("ZRO_TRUSTED_COLLECTOR_DIGEST", ""),
+        **({"netlink_guard_object_digest": os.environ["ZRO_TRUSTED_NETLINK_GUARD_DIGEST"]} if "ZRO_TRUSTED_NETLINK_GUARD_DIGEST" in os.environ else {}),
     }
     gate = SerialGate(waiting_capacity=waiting_capacity)
     replay_guard = ReplayGuard()

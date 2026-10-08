@@ -1,0 +1,62 @@
+{
+  "dependency_probe": {
+    "acceptance_level": "direct-pinned-dependencies-only",
+    "declared_pins": {
+      "sglang": "0.5.19",
+      "sglang_requires_torch": "2.13.0",
+      "sglang_requires_torchaudio": "2.11.0",
+      "torchaudio_requires_torch": null
+    },
+    "environment_modified": false,
+    "full_dependency_resolution": false,
+    "inference_executed": false,
+    "production_usable": false,
+    "reason": "The wheel declares no Torch constraint; compatibility must be measured, not inferred from different release numbers",
+    "report_version": "controlled-dependency-preflight-v1",
+    "sources": [
+      {
+        "sha256": "sha256:a015eb2feb8a9b7807032b34591f65b5dd35e0fcbe9b097a24b195926c010d75",
+        "url": "https://pypi.org/pypi/sglang/0.5.19/json"
+      },
+      {
+        "sha256": "sha256:68db88b7093fcc0698a5171ef65a2bf7427a472b378a796bad943618714f7cef",
+        "url": "https://pypi.org/pypi/torchaudio/2.11.0/json",
+        "wheel_filename": "torchaudio-2.11.0-cp312-cp312-manylinux_2_28_x86_64.whl",
+        "wheel_sha256": "sha256:6503c0bdb29daf2e6281bb70ea2dfe2c3553b782b619eb5d73bdadd8a3f7cecf"
+      }
+    ],
+    "status": "UNDECLARED_TORCH_COMPATIBILITY"
+  },
+  "dependency_probe_exit_code": 0,
+  "headless_cli": true,
+  "inference_executed": false,
+  "installer": {
+    "exit_code": 1,
+    "no_dependency_bypass": true,
+    "only_binary": true,
+    "requirements": [
+      "sglang==0.5.19",
+      "httpx",
+      "uvicorn",
+      "fastapi"
+    ],
+    "stderr": "ERROR: Could not find a version that satisfies the requirement cuda-tile==1.6.0rc5 (from sglang) (from versions: 1.0.0rc6, 1.0.0, 1.0.1, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0, 1.6.0rc7, 1.6.0rc8, 1.6.0rc9, 1.6.0rc10, 1.6.0)\nERROR: No matching distribution found for cuda-tile==1.6.0rc5\n",
+    "stdout": "Collecting sglang==0.5.19\n  Downloading sglang-0.5.19-cp312-cp312-manylinux_2_34_x86_64.whl.metadata (31 kB)\nCollecting httpx\n  Downloading httpx-0.28.1-py3-none-any.whl.metadata (7.1 kB)\nCollecting uvicorn\n  Downloading uvicorn-0.54.0-py3-none-any.whl.metadata (6.6 kB)\nCollecting fastapi\n  Downloading fastapi-0.142.2-py3-none-any.whl.metadata (27 kB)\nCollecting aiohttp (from sglang==0.5.19)\n  Downloading aiohttp-3.14.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl.metadata (8.3 kB)\nCollecting anthropic>=0.20.0 (from sglang==0.5.19)\n  Downloading anthropic-1.11.0-py3-none-any.whl.metadata (3.3 kB)\nCollecting apache-tvm-ffi==0.1.11 (from sglang==0.5.19)\n  Downloading apache_tvm_ffi-0.1.11-cp312-abi3-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl.metadata (6.1 kB)\nCollecting blobfile==3.0.0 (from sglang==0.5.19)\n  Downloading blobfile-3.0.0-py3-none-any.whl.metadata (15 kB)\nCollecting build (from sglang==0.5.19)\n  Downloading build-1.6.1-py3-none-any.whl.metadata (5.6 kB)\nCollecting compressed-tensors==0.18.0 (from sglang==0.5.19)\n  Downloading compressed_tensors-0.18.0-py3-none-any.whl.metadata (4.8 kB)\nCollecting cuda-python>=13.0 (from sglang==0.5.19)\n  Downloading cuda_python-13.4.1-py3-none-any.whl.metadata (6.8 kB)\nINFO: pip is looking at multiple versions of sglang to determine which version is compatible with other requirements. This could take a while.\n"
+  },
+  "isolated_venv_creation": {
+    "exit_code": 0,
+    "stderr": ""
+  },
+  "known_host_policy": "RejectPolicy",
+  "observed_at_utc": "2026-10-07T12:05:16.387054+00:00",
+  "production_usable": false,
+  "reason": "Full binary-wheel runtime installation failed; no version override, source build or dependency bypass was applied",
+  "release_path": "<machine2-release-path>",
+  "report_version": "machine2-full-runtime-install-v1",
+  "shared_environment_modified": false,
+  "shared_lock_released": true,
+  "source_path": "<machine2-source-path>",
+  "source_revision": "f169d24b0cb9656c33db4233cc9fd4ac9a668fcc",
+  "source_script_digest": "sha256:63a0b80e1305eb312e91f524377c1cd7c84c5b7146ec51e46232bb006d063d39",
+  "status": "BLOCKED"
+}

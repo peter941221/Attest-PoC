@@ -174,6 +174,10 @@ static __always_inline __u32 classify_descriptor(__u64 descriptor, struct observ
         struct sock *connection = BPF_CORE_READ(socket, sk);
         __u16 family = BPF_CORE_READ(connection, __sk_common.skc_family);
         event->address_family = family;
+        if (family == 16) {
+            event->socket_namespace_inode = BPF_CORE_READ(connection, __sk_common.skc_net.net, ns.inum);
+            return 7;
+        }
         if (family == 1)
             return 2;
         if (family == 2 || family == 10) {
@@ -309,6 +313,15 @@ int observe_syscall(struct bpf_raw_tracepoint_args *context) {
         break;
     case 49:
         event.kind = 21;
+        event.descriptor_kind = classify_descriptor(event.value, &event);
+        break;
+    case 41:
+        if (event.value != 16)
+            goto finish;
+        event.kind = 25;
+        event.address_family = 16;
+        event.flags = argument_two;
+        event.auxiliary = argument_three;
         break;
     case 50:
         event.kind = 22;

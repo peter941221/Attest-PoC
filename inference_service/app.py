@@ -52,6 +52,7 @@ def create_app(*, capacity: int = 128, inference_backend: str | None = None, sgl
         timeout = float(os.environ.get("ZRO_COLLECTOR_TIMEOUT_SECONDS", "5"))
         selected_audit_provider = UnixCollectorProvider(collector_socket, timeout_seconds=timeout, worker_socket=os.environ.get("ZRO_WORKER_SOCKET") or None)
     expected_collector_digest = trusted_collector_digest or os.environ.get("ZRO_TRUSTED_COLLECTOR_DIGEST", "")
+    expected_netlink_guard_digest = os.environ.get("ZRO_TRUSTED_NETLINK_GUARD_DIGEST")
     store = AttestationStore(capacity)
     gate = SerialGate(waiting_capacity=waiting_capacity)
     digests = {}
@@ -167,7 +168,7 @@ def create_app(*, capacity: int = 128, inference_backend: str | None = None, sgl
                     headers, body, bundle = build_mock_exchange("sha256:model", "sha256:runtime", request_payload, nonce, response_body=body)
                 else:
                     observation = await selected_audit_provider.observe(completion, request_commitment(request_payload, nonce))
-                    counters = observation.require_complete(request_commitment(request_payload, nonce), expected_collector_digest=expected_collector_digest)
+                    counters = observation.require_complete(request_commitment(request_payload, nonce), expected_collector_digest=expected_collector_digest, expected_netlink_guard_digest=expected_netlink_guard_digest)
                     proof_input, body = prepare_sp1_input(digests["model_manifest_digest"], digests["runtime_manifest_digest"], request_payload, nonce, audit_overrides=counters, response_body=observation.body, coverage=observation.coverage.as_dict())
                     try:
                         validate_audit_input(proof_input)

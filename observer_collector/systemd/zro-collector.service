@@ -10,6 +10,7 @@ SupplementaryGroups=zro-gateway
 ExecStart=/opt/zro-attest/bin/zro-observer-collector --socket /run/zro-attest/collector.sock
 EnvironmentFile=-/etc/zro-attest/collector.env
 Environment=ZRO_BPF_OBJECT=/opt/zro-attest/share/zro_observer.bpf.o
+Environment=ZRO_NETLINK_GUARD_OBJECT=/opt/zro-attest/share/zro_netlink_guard.bpf.o
 Environment=ZRO_SOCKET_MODE=0660
 Restart=on-failure
 RuntimeDirectory=zro-attest
@@ -24,7 +25,7 @@ PrivateNetwork=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/run/zro-attest
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON
 AmbientCapabilities=CAP_BPF CAP_PERFMON
 ProtectKernelTunables=true

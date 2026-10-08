@@ -121,7 +121,7 @@ def check_sp1_binding(headers: Mapping[str, str], bundle: Mapping[str, Any], tru
             raise ValueError("coverage commitment mismatch")
         coverage = CoverageEnvelope.from_dict(raw_coverage)
         observation = ObservedCompletion(response_body, expected.commitment, expected_response, "linux-request-v1", True, coverage.dropped_events, UnixCollectorProvider._counters(coverage), coverage)
-        counters = observation.require_complete(expected.commitment, expected_collector_digest=trusted.get("collector_binary_digest"))
+        counters = observation.require_complete(expected.commitment, expected_collector_digest=trusted.get("collector_binary_digest"), expected_netlink_guard_digest=trusted.get("netlink_guard_object_digest"))
         audit_input = {field: bundle[field] for field in ("session_id", "model_manifest_digest", "runtime_manifest_digest", "nonce", "request_commitment", "response_commitment", "coverage_commitment", "policy_version", "issued_at", "expires_at")}
         audit_input.update(counters)
         audit_input["audit_digest"] = bundle["audit_digest"]

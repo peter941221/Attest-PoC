@@ -72,6 +72,7 @@ def build_release_manifest(*, source_revision: str, files: Mapping[str, str | Pa
 PRODUCTION_ARTIFACT_ROLES = frozenset({
     "collector", "bpf-co-re", "sp1-guest", "sp1-host", "offline-verifier",
     "collector-lockfile", "proof-lockfile", "systemd-unit", "coverage-declaration",
+    "netlink-guard-object",
 })
 
 
